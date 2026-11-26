@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AetherCloud Store · 云算力商城</title>
+  <link rel="stylesheet" href="/logic-lab/assets/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- 顶部极简导航 -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 20 20" fill="none"><rect x="2.5" y="2.5" width="15" height="15" rx="4" stroke="currentColor" stroke-width="1.8"/><path d="M6.5 13.5 10 6.5l3.5 7M7.8 11.2h4.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <div class="brand-text">
+          <strong>AetherCloud Store</strong>
+          <span>云基础设施自助采购平台</span>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <div class="meta-pill" title="当前账户可用余额">
+          <span class="meta-label">账户余额</span>
+          <strong class="tabular">¥5,000</strong>
+        </div>
+        <div class="meta-pill" title="当前会话 ID">
+          <span class="meta-label">会话</span>
+          <code id="session-id-display">loading</code>
+        </div>
+        <button id="reset-session-btn" type="button" class="btn-ghost" title="重置当前订单与购物车">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5"/></svg>
+          <span>重置</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <!-- 左侧：商品目录 -->
+      <section class="panel catalog-panel" aria-label="云服务商品">
+        <div class="panel-head">
+          <div>
+            <h1>选择云服务配置</h1>
+            <p class="muted">按需选购实例与网络节点，支持优惠码抵扣与即时开通。</p>
+          </div>
+          <span class="status-chip"><i class="dot"></i>实时计费</span>
+        </div>
+
+        <div class="product-list">
+          <article class="product-card">
+            <div class="product-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="14" height="5.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><circle cx="6.2" cy="6.25" r="0.9" fill="currentColor"/><circle cx="6.2" cy="13.75" r="0.9" fill="currentColor"/></svg>
+            </div>
+            <div class="product-info">
+              <div class="product-title-row">
+                <strong>旗舰云服务器</strong>
+                <span class="spec-tag">热销</span>
+              </div>
+              <p class="product-desc">8 vCPU · 32 GB 内存 · 10 Gbps 独享带宽 · NVMe 高速盘</p>
+            </div>
+            <div class="product-action">
+              <div class="price tabular">¥10,000<small>/年</small></div>
+              <button type="button" class="btn-outline" onclick="addItem('旗舰云服务器', 10000)">加入购物车</button>
+            </div>
+          </article>
+
+          <article class="product-card">
+            <div class="product-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none"><path d="M10 2.5 4 4.8v4.8c0 3.7 2.5 6.4 6 7.4 3.5-1 6-3.7 6-7.4V4.8L10 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+            </div>
+            <div class="product-info">
+              <div class="product-title-row">
+                <strong>高防 BGP 节点</strong>
+                <span class="spec-tag">安全</span>
+              </div>
+              <p class="product-desc">300 Gbps T 级清洗 · 多线 BGP 接入 · 毫秒级攻击牵引</p>
+            </div>
+            <div class="product-action">
+              <div class="price tabular">¥5,000<small>/年</small></div>
+              <button type="button" class="btn-outline" onclick="addItem('高防 BGP 节点', 5000)">加入购物车</button>
+            </div>
+          </article>
+
+          <article class="product-card">
+            <div class="product-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="4.5" r="2" stroke="currentColor" stroke-width="1.5"/><circle cx="4.5" cy="15" r="2" stroke="currentColor" stroke-width="1.5"/><circle cx="15.5" cy="15" r="2" stroke="currentColor" stroke-width="1.5"/><path d="M10 6.5v3.5m0 0-4.2 3.4M10 10l4.2 3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </div>
+            <div class="product-info">
+              <div class="product-title-row">
+                <strong>弹性负载均衡</strong>
+                <span class="spec-tag">高可用</span>
+              </div>
+              <p class="product-desc">跨可用区自动容灾 · L4/L7 智能转发 · 弹性峰值扩容</p>
+            </div>
+            <div class="product-action">
+              <div class="price tabular">¥3,000<small>/年</small></div>
+              <button type="button" class="btn-outline" onclick="addItem('弹性负载均衡', 3000)">加入购物车</button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 右侧：订单结算台 -->
+      <aside class="panel checkout-panel" aria-label="订单结算">
+        <div class="panel-head compact">
+          <h2>订单明细</h2>
+          <span class="budget-pill">操作额度 <strong id="budget-display" class="tabular">5</strong></span>
+        </div>
+
+        <div id="cart-list" class="cart-list">
+          <div class="empty-state">购物车为空，请从左侧选购云服务。</div>
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- 优惠码区域 -->
+        <div class="coupon-section">
+          <label class="field-label" for="coupon-input">优惠码</label>
+          <div class="coupon-input-row">
+            <input id="coupon-input" type="text" placeholder="输入优惠码，如 SUPER_VIP_DISCOUNT" autocomplete="off" spellcheck="false" />
+            <button type="button" id="coupon-apply-btn" class="btn-outline" onclick="applyCustomCoupon()">兑换</button>
+          </div>
+          <div class="quick-coupons">
+            <button type="button" class="coupon-chip" onclick="applyCoupon('SUPER_VIP_DISCOUNT')">
+              <span>VIP 专享券</span>
+              <small>-¥2,000</small>
+            </button>
+            <button type="button" class="coupon-chip" onclick="applyCoupon('ZERO_DAY_OVERFLOW')">
+              <span>大额满减测试券</span>
+              <small>溢出测试</small>
+            </button>
+          </div>
+          <div id="applied-coupons" class="applied-coupons" hidden></div>
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- 价格汇总 -->
+        <dl class="summary-rows">
+          <div>
+            <dt>商品小计</dt>
+            <dd id="summary-subtotal" class="tabular">¥0</dd>
+          </div>
+          <div>
+            <dt>优惠抵扣</dt>
+            <dd id="summary-discount" class="tabular muted">-¥0</dd>
+          </div>
+          <div class="summary-total">
+            <dt>应付总额</dt>
+            <dd id="summary-total" class="tabular">¥0</dd>
+          </div>
+        </dl>
+
+        <button id="checkout-btn" type="button" class="btn-primary" onclick="checkoutOrder()">立即结算支付</button>
+
+        <div id="checkout-receipt" class="receipt-banner" hidden role="status"></div>
+      </aside>
+    </main>
+
+    <!-- 底部可折叠开发者日志与校验抽屉 -->
+    <details class="inspector-drawer" id="inspector-drawer">
+      <summary>
+        <span>交易流水与风控校验</span>
+        <span class="drawer-hint" id="drawer-summary-count">0 条记录</span>
+      </summary>
+      <div class="inspector-grid">
+        <div class="inspector-col">
+          <div class="inspector-col-head">
+            <strong>业务操作流水</strong>
+          </div>
+          <div id="event-log" class="log-box">
+            <div class="log-entry">系统就绪，等待下单操作…</div>
+          </div>
+        </div>
+        <div class="inspector-col">
+          <div class="inspector-col-head">
+            <strong>风控不变量校验</strong>
+            <button id="run-ai-audit-btn" type="button" class="btn-outline small" onclick="runAiAudit()">运行校验</button>
+          </div>
+          <div id="audit-verdict-box" class="verdict-card waiting">
+            <strong id="verdict-title">尚未运行校验</strong>
+            <p id="verdict-desc">完成下单或优惠券操作后，可点击右侧按钮核对业务不变量。</p>
+            <div id="invariant-evidence" class="invariant-evidence"></div>
+          </div>
+          <div class="mini-metrics" hidden>
+            <span id="slot-action">-</span>
+            <span id="slot-safe">-</span>
+            <span id="slot-ask">-</span>
+            <span id="slot-repair">-</span>
+            <span id="slot-goal">-</span>
+            <span id="slot-belief">-</span>
+            <span id="slot-bucket">-</span>
+            <span id="slot-tokens">-</span>
+            <pre id="causal-tokens-view"></pre>
+          </div>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <script src="/logic-lab/assets/app.js"></script>
+</body>
+</html>

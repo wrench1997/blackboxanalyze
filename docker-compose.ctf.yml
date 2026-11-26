@@ -1,0 +1,48 @@
+services:
+  # AI 渗透测试平台 + CTF 靶场一体服务
+  ai-pentest-lab:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PENTEST_PORT:-8000}:8080"
+    environment:
+      - SIFT_ALLOWED_HOSTS=127.0.0.1,localhost
+    volumes:
+      - ./artifacts:/app/artifacts
+    restart: unless-stopped
+
+  # 独立靶场（可选，单独运行）
+  ctf-vuln-lab:
+    build:
+      context: ./codex-vuln-lab
+      dockerfile: Dockerfile
+    ports:
+      - "${CTF_LAB_PORT:-8080}:8080"
+    restart: unless-stopped
+
+  # 逻辑漏洞靶场 - 蓝方加固但留可绕过缺口 (6 Labs, 8082)
+  logic-vuln-labs:
+    build:
+      context: ./logic_vuln_labs
+      dockerfile: Dockerfile
+    ports:
+      - "${LOGIC_LABS_PORT:-8082}:8082"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,json;print(json.load(urllib.request.urlopen('http://127.0.0.1:8082/health',timeout=2)))\""]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # 靶场 WAF 网关（可选，用于演示 WAF 过滤）
+  ctf-waf-gateway:
+    image: nginx:alpine
+    ports:
+      - "${WAF_GATEWAY_PORT:-8081}:80"
+    volumes:
+      - ./docker/nginx-waf.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - ctf-vuln-lab
+    restart: unless-stopped

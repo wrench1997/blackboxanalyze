@@ -1,0 +1,926 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Blackbox Analyze · 安全调查工作台</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="../tauri-ui-shim.js" defer></script>
+  <script src="config.js" defer></script>
+  <script src="event-model.js" defer></script>
+  <script src="panel.js" defer></script>
+  <script src="trace.js" defer></script>
+  <script src="palette.js" defer></script>
+  <script src="state.js" defer></script>
+  <script src="layout.js" defer></script>
+  <script src="browser-state.js" defer></script>
+<script src="browser.js" defer></script>
+  <script src="markdown.js" defer></script>
+  <script src="host-commands.js" defer></script>
+  <script src="chat.js" defer></script>
+  <script src="tasks.js" defer></script>
+  <script src="session.js" defer></script>
+  <script src="task-picker.js" defer></script>
+  <script src="project-picker.js" defer></script>
+  <script src="extensions-settings.js" defer></script>
+  <script src="ssh-env-picker.js" defer></script>
+</head>
+<body>
+    <!-- Frameless window: this strip is the drag handle and the only place the OS
+       window controls live. -webkit-app-region makes it behave like a title bar. -->
+  <div class="titlebar" id="titlebar">
+    <div class="titlebar-left">
+      <span class="titlebar-brand" aria-hidden="true"><svg class="ico" viewBox="0 0 16 16"><path d="M8 2 13.2 5v6L8 14 2.8 11V5L8 2Z"/><path d="M2.8 5 8 8l5.2-3M8 8v6"/></svg></span>
+      <button id="sidebar-toggle" type="button" class="titlebar-icon-btn" aria-label="切换侧边栏" aria-expanded="true" title="切换侧边栏 (Ctrl+B)"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg></button>
+      <button id="titlebar-back" type="button" class="titlebar-icon-btn" aria-label="后退" title="后退" disabled><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 8H4M7.5 4.5 4 8l3.5 3.5"/></svg></button>
+      <button id="titlebar-forward" type="button" class="titlebar-icon-btn" aria-label="前进" title="前进" disabled><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8H12M8.5 4.5 12 8l-3.5 3.5"/></svg></button>
+      <button id="titlebar-search" type="button" class="titlebar-icon-btn" aria-label="搜索会话" title="搜索会话 (Ctrl+Shift+F)"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/></svg></button>
+    </div>
+    <span class="titlebar-label" id="titlebar-label">Blackbox Analyze / 调查工作台</span>
+    <div class="titlebar-actions">
+      <div class="task-picker" id="task-picker">
+        <button type="button" id="task-picker-toggle" class="task-picker-toggle"
+                aria-haspopup="listbox" aria-expanded="false" title="选择要绑定的任务">
+          <span class="task-picker-dot" aria-hidden="true"></span>
+          <span id="bound-task" class="task-picker-label">新对话</span>
+          <svg class="ico task-picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+        </button>
+        <div id="task-picker-menu" class="task-picker-menu" role="listbox" hidden>
+          <div class="task-picker-head">
+            <input id="task-picker-search" type="search" placeholder="搜索任务…" autocomplete="off">
+          </div>
+          <div id="task-picker-list" class="task-picker-list"></div>
+          <div class="task-picker-foot">
+            <button type="button" id="task-picker-new" class="ghost-button">＋ 新建任务</button>
+          </div>
+        </div>
+      </div>
+      <button id="surface-toggle" class="titlebar-icon-btn surface-toggle" type="button" aria-controls="investigation-surface" aria-expanded="false" aria-label="打开调查面板" title="打开调查面板（Ctrl+Shift+E）"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><rect x="2.5" y="3.5" width="15" height="13" rx="2.4" stroke="currentColor" stroke-width="1.75"/><path d="M13.2 3.5v13" stroke="currentColor" stroke-width="1.75"/></svg></button>
+    </div>
+    <div class="titlebar-buttons">
+      <button id="win-min" type="button" aria-label="最小化" title="最小化"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg></button>
+      <button id="win-max" type="button" aria-label="最大化" title="最大化"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1"/></svg></button>
+      <button id="win-close" type="button" class="win-close" aria-label="关闭" title="关闭"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+  </div>
+<aside class="sidebar">
+    <button id="sidebar-new-session" class="sidebar-new-session" type="button"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5.3v5.4M5.3 8h5.4"/></svg>新会话</button>
+
+
+<div class="sidebar-section workspace-heading">
+  <span>项目</span>
+  <div class="workspace-tools">
+    <button id="workspace-search" type="button" class="icon-button" aria-label="搜索会话" title="搜索会话"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/></svg></button>
+    <button id="workspace-view" type="button" class="icon-button" aria-label="切换视图" title="切换视图"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h7"/></svg></button>
+    <button id="workspace-archive" type="button" class="icon-button" aria-label="查看已归档会话" aria-pressed="false" title="查看已归档会话（仅当前页）"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6 9h4"/></svg></button>
+    <button id="workspace-add" type="button" class="icon-button" aria-label="新建工作区文件夹" title="新建工作区文件夹"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.2h4l1.3 1.6H14v6.2a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4.2Z"/><path d="M8 8.6v3M6.5 10.1h3"/></svg></button>
+  </div>
+</div>
+    <div id="workspace-search-row" class="workspace-search-row" hidden>
+      <input id="workspace-search-input" type="search" placeholder="搜索会话…" autocomplete="off">
+    </div>
+    <p class="sidebar-note" id="tasks-status" role="status">尚未读取任务</p>
+    <button id="tasks-recover" class="task-recover" type="button" hidden>恢复任务服务</button>
+    <div id="browser-cleanup-warning" class="browser-cleanup-warning" role="status" hidden>
+      <span id="browser-cleanup-message">调查现场无法确认已关闭，暂不能打开新现场。</span>
+      <button id="browser-cleanup-retry" type="button">重试清理</button>
+    </div>
+    <div class="task-list" id="conversation-list" aria-label="对话"></div>
+    <div class="task-list" id="task-list"></div>
+    <nav class="task-pagination" aria-label="调查任务分页"><button id="tasks-prev" type="button" disabled>上一页</button><button id="tasks-next" type="button" disabled>下一页</button></nav>
+    <div class="sidebar-footer">
+      <button id="settings-gear" type="button" class="settings-gear" aria-label="设置" title="设置"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.3"/><path d="M8 1.6v1.7M8 12.7v1.7M1.6 8h1.7M12.7 8h1.7M3.5 3.5l1.2 1.2M11.3 11.3l1.2 1.2M12.5 3.5l-1.2 1.2M4.7 11.3l-1.2 1.2"/></svg><span>设置</span></button>
+    </div>
+  </aside>
+
+  <main class="conversation">
+    <span class="state visually-hidden" id="dsh-state" role="status"><i></i>尚未连接</span>
+    <button id="stop-run" type="button" hidden title="停止内核进程；下次需重新连接">停止运行</button>
+    <div class="conversation-body" id="transcript" aria-live="polite">
+      <section class="intro" id="intro">
+        <div class="intro-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M12 2.8 20 7.4v9.2L12 21.2 4 16.6V7.4L12 2.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+            <path d="M12 12.2 20 7.4M12 12.2 4 7.4M12 12.2v9" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" opacity="0.85"/>
+            <circle cx="12" cy="12.2" r="2.1" fill="currentColor"/>
+          </svg>
+        </div>
+        <p class="eyebrow">BLACKBOX ANALYZE</p>
+        <h1 id="intro-title">洞见黑盒，让真相浮现。</h1>
+        <p class="lead">于无声处观链路，从细微处见因果。</p>
+      </section>
+    </div>
+    <nav id="turn-minimap" class="turn-minimap" aria-label="对话定位导航" hidden></nav>
+    <div id="turn-minimap-preview" class="turn-minimap-preview" hidden role="tooltip"></div>
+    <button id="jump-latest" class="jump-latest" type="button" hidden aria-label="回到最新消息">↓ 回到最新</button>
+    <div id="binding-status" class="binding-status" role="status" hidden>正在切换任务，完成后可以发送。</div>
+    <div id="history-status" class="history-status" role="status" hidden></div>
+    <button id="copy-unsaved" class="copy-unsaved" type="button" hidden>复制未保存的对话</button>
+    <div id="new-task-form" class="new-task-form" hidden role="dialog" aria-label="新建任务">
+      <div class="new-task-form-head">
+        <strong>新建任务</strong>
+        <button type="button" id="new-task-cancel" class="icon-button" aria-label="取消">✕</button>
+      </div>
+      <label>目标网址
+        <input id="new-task-url" type="url" placeholder="https://example.com" autocomplete="off" spellcheck="false">
+      </label>
+      <label>授权依据（外部网站必填）
+        <input id="new-task-auth" type="text" placeholder="例如 SEC-2026-1042" autocomplete="off">
+      </label>
+      <label class="new-task-check">
+        <input id="new-task-confirm" type="checkbox">
+        我确认对上述精确域名有测试授权
+      </label>
+      <p class="new-task-hint" id="new-task-hint">本机地址（127.0.0.1 / localhost）不需要授权依据。</p>
+      <div class="new-task-actions">
+        <button type="button" id="new-task-submit" class="ghost-button">创建并绑定</button>
+      </div>
+    </div>
+    <div id="new-session-workspace" class="new-session-workspace">
+      <label for="new-workspace-select">会话工作区</label>
+      <select id="new-workspace-select" aria-describedby="new-workspace-hint"><option value="">未选择</option></select>
+      <span id="new-workspace-hint">选择工作区后会切换内核运行目录，不会自动移动已有任务。</span>
+    </div>
+    <div id="queue-dock" class="queue-dock" hidden aria-label="排队消息"></div>
+    <form class="composer" id="composer">
+      <label class="visually-hidden" for="prompt">描述你的调查目标</label>
+      <p id="permission-observed" class="visually-hidden" role="status">开始对话后等待内核报告权限状态。</p>
+      <div id="context-chips" class="context-chips" hidden aria-label="已附加的上下文"></div>
+      <textarea id="prompt" placeholder="描述你的调查目标，@ 引用上下文，/ 快捷操作" rows="1"></textarea>
+
+      <div id="context-menu" class="context-popover" hidden role="menu" aria-label="添加上下文">
+        <div class="context-popover-title">添加上下文</div>
+        <button type="button" class="context-popover-item" data-context-action="files" role="menuitem">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.2 4.8 6.4 9.6a1.7 1.7 0 0 0 2.4 2.4l5.2-5.2a3.1 3.1 0 0 0-4.4-4.4L4.2 7.8a4.5 4.5 0 0 0 6.4 6.4l4.2-4.2"/></svg>
+          <span>文件 / 图片</span>
+          <small>支持多模态</small>
+        </button>
+        <button type="button" class="context-popover-item" data-context-action="folder" role="menuitem">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 4.2a1.2 1.2 0 0 1 1.2-1.2h3l1.3 1.5h4.9a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2Z"/></svg>
+          <span>文件夹</span>
+        </button>
+        <button type="button" class="context-popover-item" data-context-action="mentions" role="menuitem">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.4"/><path d="M10.4 8v1.1a1.6 1.6 0 0 0 3.2 0V8a5.6 5.6 0 1 0-2.3 4.5"/></svg>
+          <span>引用</span>
+          <small>@</small>
+        </button>
+        <button type="button" class="context-popover-item" data-context-action="actions" role="menuitem">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.8 10.2 10.2 5.8"/></svg>
+          <span>快捷操作</span>
+          <small>/</small>
+        </button>
+        <button type="button" class="context-popover-item" data-context-action="browser" role="menuitem">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><circle cx="8" cy="8" r="2.1"/><path d="M8 5.9h5.2M6.2 9.1 3.6 4.6M9.8 9.1l-2.6 4.5"/></svg>
+          <span>浏览器页面</span>
+          <small>含截图</small>
+        </button>
+      </div>
+
+      <div id="context-subpicker" class="context-popover context-subpicker" hidden role="listbox" aria-label="快捷选择"></div>
+
+      <footer>
+        <div class="composer-left">
+          <button type="button" id="add-context-btn" class="composer-plus-btn" aria-label="添加上下文" title="添加文件、图片、文件夹、引用或浏览器页面" aria-haspopup="menu" aria-expanded="false">
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+          </button>
+          <div class="context-meter-wrap">
+            <div id="context-meter" class="context-meter" data-level="ok" role="status" tabindex="0" aria-label="当前上下文 0k">
+              <svg class="context-ring" viewBox="0 0 18 18" aria-hidden="true">
+                <circle class="context-ring-track" cx="9" cy="9" r="6.5"></circle>
+                <circle id="context-ring-fill" class="context-ring-fill" cx="9" cy="9" r="6.5" pathLength="100"></circle>
+              </svg>
+            </div>
+            <div id="context-meter-tip" class="context-meter-tip" role="tooltip">当前上下文 0k</div>
+          </div>
+        </div>
+        <span id="composer-state" class="visually-hidden" role="status">DeepSeek Harness · 未连接</span>
+        <div class="composer-right">
+          <div class="permission-mode" id="permission-picker" title="内核权限预设">
+            <span id="permission-summary" class="visually-hidden">权限</span>
+            <select id="permission-mode" class="visually-hidden" tabindex="-1" aria-hidden="true"><option value="read-only">只读</option><option value="workspace-write">工作区内修改</option><option value="danger-full-access" selected>完全访问</option></select>
+            <button type="button" id="permission-pill" class="perm-pill" aria-haspopup="listbox" aria-expanded="false">
+              <svg class="ico perm-shield" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 3.2 4v3.8c0 3 2 5.2 4.8 6 2.8-.8 4.8-3 4.8-6V4L8 2.2Z"/></svg>
+              <span id="permission-pill-label">完全访问</span>
+              <svg class="ico perm-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+            </button>
+            <div id="permission-pop" class="perm-pop" role="listbox" hidden></div>
+          </div>
+          <button id="stop-turn" type="button" hidden aria-label="停止本轮" title="停止本轮对话"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2.2" fill="currentColor" stroke="none"/></svg></button>
+          <button id="send" type="submit" disabled aria-label="发送"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.5V3.8M4.2 7.6 8 3.8l3.8 3.8"/></svg></button>
+        </div>
+      </footer>
+    </form>
+  </main>
+
+  
+  <div id="surface-resizer" class="surface-resizer" role="separator" aria-label="调整调查面板宽度" title="拖动调整宽度，也可用左右方向键调整" aria-orientation="vertical" aria-controls="investigation-surface" aria-valuemin="320" tabindex="0" hidden></div>
+
+  <section class="surface" id="investigation-surface" aria-label="调查现场" hidden>
+    <header class="surface-header">
+      <div><strong>调查现场</strong><span class="state" id="panel-context">新对话</span></div>
+      <button id="panel-close" class="icon-button" type="button" aria-label="收起调查面板" title="收起调查面板"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </header>
+    <nav class="panel-tabs" id="panel-tabs" role="tablist" aria-label="调查视图">
+      <button type="button" role="tab" data-tab="evidence" aria-selected="true">证据 <span id="evidence-badge" class="tab-count evidence" hidden></span></button>
+      <button type="button" role="tab" data-tab="browser" aria-selected="false">浏览器</button>
+      <button type="button" role="tab" data-tab="trace" aria-selected="false">轨迹 <span id="trace-badge" class="tab-count" hidden>0</span></button>
+    </nav>
+    <div class="panel-body">
+      <div id="surface-placeholder" class="panel-view">
+        <h2>会话概览</h2>
+        <p class="muted">对话中的操作和结果会显示在这里。</p>
+        <ol class="onboarding" id="onboarding">
+          <li id="onboard-core"><span class="step-dot" aria-hidden="true"></span><div><strong>内核</strong></div><em>未连接</em></li>
+          <li id="onboard-task"><span class="step-dot" aria-hidden="true"></span><div><strong>当前对话</strong></div><em>等待开始</em></li>
+          <li id="onboard-ask"><span class="step-dot" aria-hidden="true"></span><div><strong>执行状态</strong></div><em>等待开始</em></li>
+        </ol>
+        <div class="overview-boundary">
+          <strong>证据边界</strong>
+          <p>候选和静态线索不等于漏洞；隔离验证结果也不自动代表生产漏洞或模型准确率。</p>
+        </div>
+        <div class="quick-actions">
+          <button type="button" id="quick-trace">查看轨迹</button>
+          <button type="button" id="quick-raw">查看原始数据</button>
+        </div>
+      </div>
+
+      <div id="trace-panel" class="panel-view" hidden>
+        <div class="panel-toolbar">
+          <div><strong>调查轨迹</strong><p class="muted" id="trace-summary">0 条</p></div>
+          <div class="segmented" id="trace-filters" role="group" aria-label="筛选轨迹">
+            <button type="button" data-filter="all" aria-pressed="true">全部</button>
+            <button type="button" data-filter="tool" aria-pressed="false">工具</button>
+            <button type="button" data-filter="approval" aria-pressed="false">审批</button>
+            <button type="button" data-filter="system" aria-pressed="false">状态</button>
+          </div>
+        </div>
+        <div id="trace-empty" class="empty-state">
+          <strong>还没有轨迹</strong>
+          <p>连接内核并发送一句话后，工具调用、审批和结束状态会按时间出现在这里。轨迹只保留白名单参数和结构化摘要，不复制页面或模型原文。</p>
+        </div>
+        <ol id="trace-list" class="trace-list" aria-live="polite"></ol>
+      </div>
+
+      <div id="task-detail" class="panel-view" hidden><div class="empty-state"><strong>暂无证据</strong><p>当前对话产生证据后，可在这里查看。</p></div></div>
+
+      <!-- 已移除废弃的 pentest / logic / tools 面板，相关能力改由对话工具直接调用。 -->
+
+      <div id="file-panel" class="panel-view" hidden>
+        <div class="panel-toolbar">
+          <div><strong id="file-title">文件</strong><p class="muted" id="file-meta">还没有选择文件。</p></div>
+          <button type="button" id="file-copy" class="ghost-button">复制内容</button>
+        </div>
+        <div id="file-empty" class="empty-state">
+          <strong>没有打开的文件</strong>
+          <p>在对话里点一个读取过的文件，就会在这里显示它的内容。</p>
+        </div>
+        <pre id="file-body" class="raw-json" hidden></pre>
+      </div>
+
+      <div id="pdf-panel" class="panel-view pdf-panel" hidden>
+        <div class="panel-toolbar">
+          <div><strong id="pdf-title">PDF 报告预览</strong><p class="muted" id="pdf-meta">点击对话中的 PDF 报告卡片即可在此预览。</p></div>
+          <button type="button" id="pdf-reveal" class="ghost-button" hidden>打开位置</button>
+        </div>
+        <div id="pdf-empty" class="empty-state">
+          <strong>未打开 PDF 报告</strong>
+          <p>在对话里点击生成的 PDF 报告卡片，即可直接在右侧预览。</p>
+        </div>
+        <iframe id="pdf-frame" class="pdf-frame" title="PDF 报告预览" hidden></iframe>
+      </div>
+
+      <div id="raw-panel" class="panel-view" hidden>
+        <div class="panel-toolbar">
+          <div><strong>原始数据（已投影）</strong><p class="muted" id="raw-meta">还没有从桥接读取到数据。</p></div>
+          <button type="button" id="raw-copy" class="ghost-button">复制 JSON</button>
+        </div>
+        <div id="raw-empty" class="empty-state">
+          <strong>暂无原始数据</strong>
+          <p>选择任务后会显示桥接投影后的字段，用于核对 UI 与台账是否一致。它不包含数据库、页面或凭据原文。</p>
+        </div>
+        <pre id="raw-json" class="raw-json" hidden></pre>
+      </div>
+
+      <!-- The task browser. The main process creates an isolated <webview> and waits for
+           this page to attach it; without the slot the handshake times out and the app
+           exits. The element is inserted here by browser.js, never authored in HTML. -->
+      <!-- 登录态导入。后端 /api/audit/tasks/session/profiles 早就能列出本机
+           Chrome/Edge 的 profile，但 UI 里一直没有入口——browser-empty 那句
+           "浏览器配置和登录状态导入暂不可用" 是过时的文案。 -->
+      <div id="browser-panel" class="panel-view browser-panel" hidden>
+        <div class="browser-toolbar">
+          <!-- 导航按钮：只有图标，没有文字。顺序和 Chrome 一致（后退 / 前进 / 刷新），
+               位置在地址栏左边，手不用离开左边就能点。 -->
+          <div class="browser-nav">
+            <button type="button" id="browser-back" class="icon-button" title="后退" aria-label="后退" disabled>
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
+            </button>
+            <button type="button" id="browser-forward" class="icon-button" title="前进" aria-label="前进" disabled>
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg>
+            </button>
+            <button type="button" id="browser-reload" class="icon-button" title="刷新" aria-label="刷新" disabled>
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.5V5h-2.5"/></svg>
+            </button>
+          </div>
+          <!-- 地址栏是可输入的。之前它是 <span>，只能看不能改 ——
+               想换个网址只能回任务列表重新绑定。现在敲一个地址按 Enter 就走，
+               和浏览器一样。 -->
+          <input type="text" class="browser-url" id="browser-url" spellcheck="false"
+                 autocomplete="off" placeholder="输入网址后按 Enter 打开" aria-label="地址栏">
+          <!-- 回车键，不是放大镜。地址栏右边这个位置，用户期待的是「走」，
+               不是「搜索」—— 敲完网址按它就该打开，和按 Enter 完全等价。
+               原来的放大镜是「分析本页」，那个动作挪进了命令面板（Ctrl+K → 分析本页），
+               因为它不是每次导航都要用的东西，不该占住这个最顺手的位置。 -->
+          <button type="button" id="browser-go" class="icon-button" title="打开地址栏里的网址（Enter）" aria-label="打开" disabled>
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h8"/><path d="M8.5 4.5 12 8l-3.5 3.5"/></svg>
+          </button>
+        </div>
+
+        <div class="browser-error-row" id="browser-error-row" hidden>
+          <p class="browser-error" id="browser-error" role="status"></p>
+          <!-- 只在 pin 过期时出现。删任务重建能修，但会丢观测记录；
+               这个按钮只重写 pin。 -->
+          <button type="button" id="browser-repin" class="ghost-button">重新固定地址</button>
+        </div>
+        <div id="browser-empty" class="empty-state browser-empty"><strong>还没有打开页面</strong><p>在上面的地址栏输入网址，或从任务列表里选一个任务。</p></div>
+        <div id="browser-slot" class="browser-slot"></div>
+      </div>
+    </div>
+  </section>
+
+
+  <!-- ============================================================
+       设置：独立整页，不是右侧面板的一个 tab。
+       参照其他 agent 的做法：左边是分区导航，右边是内容卡片。
+       之所以整页，是因为设置项会继续长（模型、长对话、权限、通知…），
+       挤在 300px 的侧栏里每一项都要折叠，找东西比改东西还费劲。
+       ============================================================ -->
+  <div id="settings-page" class="settings-page" hidden role="dialog" aria-modal="true" aria-label="设置">
+    <aside class="settings-nav" aria-label="设置分区">
+      <div class="settings-nav-head">
+        <strong>设置</strong>
+      </div>
+      <nav class="settings-nav-list" id="settings-nav-list">
+        <button type="button" class="settings-nav-item" data-section="model" aria-current="true">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" rx="1.5"/><path d="M5.5 6.5h5M5.5 9.5h3"/></svg>
+          <span>模型</span>
+        </button>
+        <button type="button" class="settings-nav-item" data-section="mcp">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="8" r="1.8"/><circle cx="12" cy="4.2" r="1.8"/><circle cx="12" cy="11.8" r="1.8"/><path d="M5.7 7.2l4.6-2.2M5.7 8.8l4.6 2.2"/></svg>
+          <span>MCP 服务</span>
+          <span class="nav-count" id="nav-count-mcp" hidden>0</span>
+        </button>
+        <button type="button" class="settings-nav-item" data-section="skills">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 9.7 6l4 .5-2.9 2.7.7 4-3.5-2-3.5 2 .7-4-2.9-2.7 4-.5Z"/></svg>
+          <span>Skills 技能</span>
+          <span class="nav-count" id="nav-count-skills" hidden>0</span>
+        </button>
+        <button type="button" class="settings-nav-item" data-section="re-plugins">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5h5v3h2.2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H10.5v2.5h-5v-2.5H3.3a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1h2.2Z"/></svg>
+          <span>插件</span>
+          <span class="nav-count" id="nav-count-re" hidden>0</span>
+        </button>
+        <button type="button" class="settings-nav-item" data-section="ssh">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M4.8 6.4 7 8.2 4.8 10M8.4 10h2.8"/></svg>
+          <span>SSH 远程登录</span>
+          <span class="nav-count" id="nav-count-ssh" hidden>0</span>
+        </button>
+        <button type="button" class="settings-nav-item" data-section="conversation">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h7M3 11.5h9"/></svg>
+          <span>通用</span>
+        </button>
+        <button type="button" class="settings-nav-item" data-section="appearance">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1"/></svg>
+          <span>外观与字体</span>
+        </button>
+      </nav>
+    </aside>
+
+    <div class="settings-main">
+      <button type="button" id="settings-close" class="icon-button settings-close-top" aria-label="关闭设置" title="关闭设置（Esc）">
+        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+      <div class="settings-scroll">
+
+        <!-- ---------- 模型 ---------- -->
+        <section class="settings-section" data-section="model">
+          <header class="settings-section-head">
+            <h2>模型</h2>
+            <p class="muted">支持任意 OpenAI 兼容接口；自动检测模型列表仅限本机回环地址，远程地址请直接填写模型名称。</p>
+          </header>
+
+          <div class="settings-card-title">
+            <span class="role-badge role-brain">大脑</span>
+            <strong>主推理模型</strong>
+          </div>
+          <div class="settings-card">
+            <div class="settings-field">
+              <label for="model-url">服务地址</label>
+              <input id="model-url" type="url" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">
+            </div>
+
+            <div class="settings-field">
+              <div class="settings-field-label">
+                <span>快捷预设</span>
+                <span class="muted">点一下填入地址</span>
+              </div>
+              <div id="model-presets" class="preset-grid" aria-label="本机连接预设"></div>
+            </div>
+
+            <div class="settings-field">
+              <label for="model-name">模型名称</label>
+              <div class="settings-inline">
+                <input id="model-name" type="text" placeholder="模型 ID" maxlength="200" autocomplete="off" spellcheck="false">
+                <button type="button" id="model-detect" class="ghost-button">检测本机模型</button>
+              </div>
+              <div id="model-options" class="model-options" role="list" hidden></div>
+            </div>
+
+            <div class="settings-field">
+              <label for="model-key">API 密钥</label>
+              <input id="model-key" type="password" placeholder="留空以保留已保存的密钥" maxlength="2500" autocomplete="new-password">
+              <div class="settings-key-row">
+                <p class="muted settings-hint" id="key-status" role="status">随「保存设置」一并保存在 Windows 凭据管理器中。</p>
+                <button type="button" id="key-delete" class="text-danger-button">清除密钥</button>
+              </div>
+            </div>
+          </div>
+
+          <footer class="settings-section-foot">
+            <button type="button" id="settings-save" class="primary-button">保存设置</button>
+            <span id="settings-status" role="status" class="muted"></span>
+          </footer>
+
+          <details class="settings-advanced">
+            <summary>
+              <span class="role-badge role-cerebellum">小脑</span>
+              <strong>辅助研判模型（可选）</strong>
+            </summary>
+            <div class="settings-card">
+              <div class="settings-field">
+                <label for="cerebellum-url">服务地址</label>
+                <input id="cerebellum-url" type="url" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">
+              </div>
+
+              <div class="settings-field">
+                <label for="cerebellum-model">模型名称</label>
+                <div class="settings-inline">
+                  <input id="cerebellum-model" type="text" placeholder="Qwen3.8" maxlength="200" autocomplete="off" spellcheck="false">
+                  <button type="button" id="cerebellum-detect" class="ghost-button">检测本机模型</button>
+                </div>
+                <div id="cerebellum-options" class="model-options" role="list" hidden></div>
+              </div>
+
+              <div class="settings-field">
+                <label for="cerebellum-key">API 密钥（可选）</label>
+                <input id="cerebellum-key" type="password" placeholder="留空则保留已保存密钥，或自动复用主模型密钥" maxlength="2500" autocomplete="new-password">
+              </div>
+            </div>
+
+            <footer class="settings-section-foot">
+              <button type="button" id="cerebellum-save" class="ghost-button">保存辅助模型</button>
+              <span id="cerebellum-status" role="status" class="muted"></span>
+            </footer>
+          </details>
+        </section>
+
+        <!-- ---------- MCP 服务 ---------- -->
+        <section class="settings-section" data-section="mcp" hidden>
+          <header class="settings-section-head settings-section-head-row">
+            <div>
+              <h2>MCP 服务</h2>
+              <p class="muted">接入标准 Model Context Protocol 工具服务（stdio / SSE / Streamable HTTP），启用后自动同步给分析内核。</p>
+            </div>
+            <div class="settings-head-actions">
+              <button type="button" id="mcp-refresh" class="ghost-button">刷新</button>
+              <button type="button" id="mcp-add-toggle" class="primary-button">＋ 添加 MCP</button>
+            </div>
+          </header>
+
+          <form id="mcp-form" class="settings-card ext-form-card" hidden>
+            <input type="hidden" id="mcp-edit-id">
+            <div class="ext-form-grid">
+              <div class="settings-field">
+                <label for="mcp-name">服务名称</label>
+                <input id="mcp-name" type="text" placeholder="例如 ida-pro-mcp / filesystem" autocomplete="off" required>
+              </div>
+              <div class="settings-field">
+                <label for="mcp-transport">传输方式</label>
+                <select id="mcp-transport" class="ext-select">
+                  <option value="stdio">stdio（本机命令行）</option>
+                  <option value="sse">SSE（HTTP 事件流）</option>
+                  <option value="streamable-http">Streamable HTTP</option>
+                </select>
+              </div>
+            </div>
+            <div id="mcp-stdio-fields" class="ext-form-grid">
+              <div class="settings-field">
+                <label for="mcp-command">启动命令</label>
+                <input id="mcp-command" type="text" placeholder="例如 npx / uvx / python / node" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="settings-field">
+                <label for="mcp-args">参数（空格分隔）</label>
+                <input id="mcp-args" type="text" placeholder="例如 -y @modelcontextprotocol/server-filesystem D:\target" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <div id="mcp-http-fields" class="settings-field" hidden>
+              <label for="mcp-url">服务 URL</label>
+              <input id="mcp-url" type="url" placeholder="http://127.0.0.1:13337/mcp" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="settings-field">
+              <label for="mcp-desc">说明（可选）</label>
+              <input id="mcp-desc" type="text" placeholder="简述该 MCP 提供的工具能力" autocomplete="off">
+            </div>
+            <div class="ext-form-actions">
+              <button type="submit" class="primary-button">保存 MCP</button>
+              <button type="button" id="mcp-form-cancel" class="ghost-button">取消</button>
+              <span id="mcp-form-status" class="muted" role="status"></span>
+            </div>
+          </form>
+
+          <div id="mcp-list" class="ext-card-list" aria-live="polite"></div>
+          <p class="muted settings-hint" id="mcp-export-hint"></p>
+        </section>
+
+        <!-- ---------- Skills 技能 ---------- -->
+        <section class="settings-section" data-section="skills" hidden>
+          <header class="settings-section-head settings-section-head-row">
+            <div>
+              <h2>Customizations · Skills 技能</h2>
+              <p class="muted">自动发现全局与工作区中的 SKILL.md 技能，管理上下文 Token 预算与自定义安全调查技能。</p>
+            </div>
+            <div class="settings-head-actions">
+              <button type="button" id="skills-refresh" class="ghost-button">重新扫描</button>
+              <button type="button" id="skill-add-toggle" class="primary-button">＋ 新建 Skill</button>
+            </div>
+          </header>
+
+          <!-- Customizations Token Usage Card (inspired by modern agent customization overview) -->
+          <div class="settings-card custom-budget-card" id="custom-budget-card">
+            <p class="custom-budget-desc">下方统计当前已启用的 Skills、MCP 服务与插件占用的上下文 Token 预算。超出预算时，大型技能将自动降级为路径指针。</p>
+            <div class="custom-budget-head">
+              <strong>Customizations</strong>
+              <span id="custom-budget-text" class="muted">0 / 20,000 tokens (0.0%)</span>
+            </div>
+            <div class="custom-budget-bar" aria-label="Token 占用进度条">
+              <span id="budget-seg-skills" class="budget-seg budget-seg-skills" style="width:0%"></span>
+              <span id="budget-seg-mcp" class="budget-seg budget-seg-mcp" style="width:0%"></span>
+              <span id="budget-seg-re" class="budget-seg budget-seg-re" style="width:0%"></span>
+            </div>
+            <div class="custom-budget-foot">
+              <div class="custom-budget-legend" id="custom-budget-legend"></div>
+              <button type="button" id="custom-budget-toggle" class="text-link-button">查看明细</button>
+            </div>
+            <div id="custom-budget-breakdown" class="custom-budget-breakdown" hidden></div>
+          </div>
+
+          <form id="skill-form" class="settings-card ext-form-card" hidden>
+            <div class="ext-form-grid">
+              <div class="settings-field">
+                <label for="skill-name">Skill 名称</label>
+                <input id="skill-name" type="text" placeholder="例如 apk-ssl-pinning-audit" autocomplete="off" required>
+              </div>
+              <div class="settings-field">
+                <label for="skill-desc">一句话描述</label>
+                <input id="skill-desc" type="text" placeholder="何时触发、做什么分析" autocomplete="off">
+              </div>
+            </div>
+            <div class="settings-field">
+              <label for="skill-content">SKILL.md 正文（支持 Markdown / Frontmatter）</label>
+              <textarea id="skill-content" class="ext-textarea" rows="7" placeholder="编写调查步骤、命令行工具用法与判定标准…"></textarea>
+            </div>
+            <div class="ext-form-actions">
+              <button type="submit" class="primary-button">保存 Skill</button>
+              <button type="button" id="skill-form-cancel" class="ghost-button">取消</button>
+              <span id="skill-form-status" class="muted" role="status"></span>
+            </div>
+          </form>
+
+          <div class="ext-list-header">
+            <div class="ext-list-title">
+              <strong>Skills</strong>
+              <span id="skills-count-pill" class="count-pill">0</span>
+            </div>
+            <div class="ext-list-controls">
+              <input id="skills-search" type="search" class="ext-search-input" placeholder="筛选技能名称或描述…" autocomplete="off">
+              <div class="segmented" id="skills-scope-filter" role="group" aria-label="按作用域筛选">
+                <button type="button" data-scope="all" aria-pressed="true">全部</button>
+                <button type="button" data-scope="Builtin" aria-pressed="false">内置渗透</button>
+                <button type="button" data-scope="Global" aria-pressed="false">Global</button>
+                <button type="button" data-scope="Workspace" aria-pressed="false">Workspace</button>
+                <button type="button" data-scope="Custom" aria-pressed="false">Custom</button>
+              </div>
+            </div>
+          </div>
+          <div id="skills-list" class="ext-card-list" aria-live="polite"></div>
+
+          <div id="skill-viewer" class="settings-card ext-viewer-card" hidden>
+            <div class="ext-viewer-head">
+              <div>
+                <strong id="skill-viewer-title">SKILL.md</strong>
+                <p id="skill-viewer-path" class="muted settings-hint"></p>
+              </div>
+              <button type="button" id="skill-viewer-close" class="icon-button" aria-label="关闭预览">✕</button>
+            </div>
+            <pre id="skill-viewer-body" class="ext-code-pre"></pre>
+          </div>
+        </section>
+
+        <!-- ---------- 插件 ---------- -->
+        <section class="settings-section" data-section="re-plugins" hidden>
+          <header class="settings-section-head settings-section-head-row">
+            <div>
+              <h2>插件</h2>
+              <p class="muted">管理二进制反编译、动态插桩、移动逆向与调试桥插件；支持本机环境检测与一键同步到 MCP。</p>
+            </div>
+            <div class="settings-head-actions">
+              <button type="button" id="re-detect-all" class="ghost-button">全部检测</button>
+              <button type="button" id="re-add-toggle" class="primary-button">＋ 自定义插件</button>
+            </div>
+          </header>
+
+          <form id="re-form" class="settings-card ext-form-card" hidden>
+            <input type="hidden" id="re-edit-id">
+            <div class="ext-form-grid">
+              <div class="settings-field">
+                <label for="re-name">插件名称</label>
+                <input id="re-name" type="text" placeholder="例如 Capstone Disassembler / Custom Ghidra" autocomplete="off" required>
+              </div>
+              <div class="settings-field">
+                <label for="re-category">分类</label>
+                <select id="re-category" class="ext-select">
+                  <option value="反编译">反编译</option>
+                  <option value="反汇编">反汇编</option>
+                  <option value="动态插桩">动态插桩</option>
+                  <option value="移动逆向">移动逆向</option>
+                  <option value="动态调试">动态调试</option>
+                  <option value="自定义逆向">自定义逆向</option>
+                </select>
+              </div>
+            </div>
+            <div class="ext-form-grid">
+              <div class="settings-field">
+                <label for="re-endpoint">MCP / HTTP 端点（可选）</label>
+                <input id="re-endpoint" type="url" placeholder="http://127.0.0.1:13337/mcp" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="settings-field">
+                <label for="re-command">本机 CLI / 可执行路径（可选）</label>
+                <input id="re-command" type="text" placeholder="例如 r2 / frida / C:\Tools\jadx.bat" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <div class="settings-field">
+              <label for="re-desc">能力说明</label>
+              <input id="re-desc" type="text" placeholder="描述该插件提供的逆向分析能力" autocomplete="off">
+            </div>
+            <div class="ext-form-actions">
+              <button type="submit" class="primary-button">保存插件</button>
+              <button type="button" id="re-form-cancel" class="ghost-button">取消</button>
+              <span id="re-form-status" class="muted" role="status"></span>
+            </div>
+          </form>
+
+          <div id="re-plugins-list" class="ext-card-list" aria-live="polite"></div>
+        </section>
+
+        <!-- ---------- SSH 远程登录 ---------- -->
+        <section class="settings-section" data-section="ssh" hidden>
+          <header class="settings-section-head settings-section-head-row">
+            <div>
+              <h2>SSH 远程登录</h2>
+              <p class="muted">自动读取本机 <code>~/.ssh/config</code>，支持快捷切换执行环境、连接连通性测试与远程命令验证。</p>
+            </div>
+            <div class="settings-head-actions">
+              <button type="button" id="ssh-refresh" class="ghost-button">重新读取 Config</button>
+              <button type="button" id="ssh-add-toggle" class="primary-button">＋ 添加 SSH 主机</button>
+            </div>
+          </header>
+
+          <div class="settings-card ssh-active-banner" id="ssh-active-banner">
+            <div class="ssh-active-info">
+              <span class="status-dot" id="ssh-active-dot" data-state="local"></span>
+              <div>
+                <strong id="ssh-active-title">当前执行环境：此电脑（本机）</strong>
+                <p id="ssh-active-sub" class="muted settings-hint">所有命令与调查工具在当前 Windows 主机运行。</p>
+              </div>
+            </div>
+            <button type="button" id="ssh-switch-local" class="ghost-button" hidden>切回此电脑</button>
+          </div>
+
+          <form id="ssh-form" class="settings-card ext-form-card" hidden>
+            <input type="hidden" id="ssh-edit-id">
+            <div class="ext-form-grid">
+              <div class="settings-field">
+                <label for="ssh-alias">主机别名（Alias）</label>
+                <input id="ssh-alias" type="text" placeholder="例如 prod-audit-01" autocomplete="off" required>
+              </div>
+              <div class="settings-field">
+                <label for="ssh-hostname">主机地址（HostName / IP）</label>
+                <input id="ssh-hostname" type="text" placeholder="例如 192.168.16.94" autocomplete="off" spellcheck="false" required>
+              </div>
+            </div>
+            <div class="ext-form-grid ext-form-grid-3">
+              <div class="settings-field">
+                <label for="ssh-user">用户名（User）</label>
+                <input id="ssh-user" type="text" placeholder="root" autocomplete="off">
+              </div>
+              <div class="settings-field">
+                <label for="ssh-port">端口（Port）</label>
+                <input id="ssh-port" type="text" value="22" placeholder="22" autocomplete="off">
+              </div>
+              <div class="settings-field">
+                <label for="ssh-workdir">默认远程目录（可选）</label>
+                <input id="ssh-workdir" type="text" placeholder="/workspace" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <div class="ext-form-grid">
+              <div class="settings-field">
+                <label for="ssh-identity">私钥路径（IdentityFile，可选）</label>
+                <input id="ssh-identity" type="text" placeholder="~/.ssh/id_ed25519" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="settings-field">
+                <label for="ssh-proxyjump">跳板机（ProxyJump，可选）</label>
+                <input id="ssh-proxyjump" type="text" placeholder="bastion-host" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <label class="ext-checkbox-row">
+              <input id="ssh-append-config" type="checkbox">
+              <span>同时写入本机 <code>~/.ssh/config</code>（方便系统命令行复用）</span>
+            </label>
+            <div class="ext-form-actions">
+              <button type="submit" class="primary-button">保存主机</button>
+              <button type="button" id="ssh-form-test" class="ghost-button">测试连接</button>
+              <button type="button" id="ssh-form-cancel" class="ghost-button">取消</button>
+              <span id="ssh-form-status" class="muted" role="status"></span>
+            </div>
+          </form>
+
+          <div class="ext-list-header">
+            <div class="ext-list-title">
+              <strong>SSH 主机列表</strong>
+              <span id="ssh-count-pill" class="count-pill">0</span>
+            </div>
+            <input id="ssh-search" type="search" class="ext-search-input" placeholder="搜索主机别名、IP 或用户…" autocomplete="off">
+          </div>
+          <p class="muted settings-hint" id="ssh-config-path-hint"></p>
+          <div id="ssh-hosts-list" class="ext-card-list" aria-live="polite"></div>
+
+          <div class="settings-card ssh-console-card" id="ssh-console-card" hidden>
+            <div class="settings-field-label">
+              <span>远程命令验证 · <code id="ssh-console-target"></code></span>
+              <button type="button" id="ssh-console-close" class="icon-button" aria-label="收起">✕</button>
+            </div>
+            <div class="settings-inline">
+              <input id="ssh-console-cmd" type="text" value="uname -a && whoami && pwd" placeholder="输入要在远程主机执行的只读探测命令…" autocomplete="off" spellcheck="false">
+              <button type="button" id="ssh-console-run" class="primary-button">执行</button>
+            </div>
+            <pre id="ssh-console-output" class="ext-code-pre" hidden></pre>
+          </div>
+        </section>
+
+        <!-- ---------- 通用 ---------- -->
+        <section class="settings-section" data-section="conversation" hidden>
+          <header class="settings-section-head">
+            <h2>通用</h2>
+            <p class="muted">管理对话上下文压缩、运行中插话方式等通用偏好。这些设置只影响这台设备。</p>
+          </header>
+
+          <div class="settings-card">
+            <div class="settings-field">
+              <div class="settings-field-label">
+                <span>对话压缩时机</span>
+                <div class="segmented" id="compact-at-percent" role="radiogroup" aria-label="对话压缩时机">
+                  <button type="button" role="radio" data-value="50" aria-checked="false">50%</button>
+                  <button type="button" role="radio" data-value="60" aria-checked="false">60%</button>
+                  <button type="button" role="radio" data-value="70" aria-checked="false">70%</button>
+                  <button type="button" role="radio" data-value="80" aria-checked="false">80%</button>
+                  <button type="button" role="radio" data-value="90" aria-checked="true">90%</button>
+                </div>
+              </div>
+              <p class="muted settings-hint">当对话用到模型上下文窗口的这个比例时，会摘要较早的消息。数字越低，长对话越能保持精准。</p>
+              <p class="muted settings-hint" id="compact-status" role="status"></p>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="settings-field">
+              <div class="settings-field-label">
+                <span>运行中发消息方式</span>
+                <div class="segmented" id="steer-mode" role="radiogroup" aria-label="运行中发消息方式">
+                  <button type="button" role="radio" data-value="steer" aria-checked="true">引导 (steer)</button>
+                  <button type="button" role="radio" data-value="followup" aria-checked="false">排队 (followup)</button>
+                </div>
+              </div>
+              <p class="muted settings-hint">决定模型正在回复或执行工具途中再次发送消息的行为：引导 (steer) 会在当前轮下一步立刻读取并调整方向；排队 (followup) 会等本轮完整结束后再接续回复。</p>
+              <p class="muted settings-hint" id="steer-mode-status" role="status"></p>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="settings-field">
+              <div class="settings-field-label">
+                <label for="custom-prompt-content">自定义提示词</label>
+                <label class="ext-switch" title="启用自定义提示词">
+                  <input id="custom-prompt-enabled" type="checkbox" aria-label="启用自定义提示词">
+                  <span class="ext-switch-track"></span>
+                </label>
+              </div>
+              <textarea id="custom-prompt-content" class="ext-textarea" rows="6" maxlength="20000" placeholder="输入自定义系统提示词；启用后将自动附加到每次对话上下文中…"></textarea>
+              <p class="muted settings-hint">仅保存在本机配置中；切换开关或点击「保存提示词」后生效。</p>
+              <div class="ext-form-actions">
+                <button type="button" id="custom-prompt-save" class="primary-button">保存提示词</button>
+                <button type="button" id="custom-prompt-clear" class="ghost-button">清空</button>
+                <span id="custom-prompt-status" role="status" class="muted"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ---------- 外观与字体 ---------- -->
+        <section class="settings-section" data-section="appearance" hidden>
+          <header class="settings-section-head">
+            <h2>外观与字体</h2>
+            <p class="muted">自定义主题、对比度、字体与字号，实时应用到整个工作台。</p>
+          </header>
+
+          <div class="appearance-group-title">外观</div>
+          <div class="appearance-list">
+            <div class="appearance-row">
+              <span>主题</span>
+              <div class="segmented" id="app-theme" role="radiogroup" aria-label="主题">
+                <button type="button" role="radio" data-value="system" aria-checked="false">跟随系统</button>
+                <button type="button" role="radio" data-value="light" aria-checked="true">浅色</button>
+                <button type="button" role="radio" data-value="dark" aria-checked="false">深色</button>
+              </div>
+            </div>
+            <div class="appearance-row">
+              <span>对比度</span>
+              <div class="segmented" id="app-contrast" role="radiogroup" aria-label="对比度">
+                <button type="button" role="radio" data-value="default" aria-checked="true">默认</button>
+                <button type="button" role="radio" data-value="strong" aria-checked="false">增强</button>
+              </div>
+            </div>
+            <div class="appearance-row">
+              <label for="app-font-family">字体</label>
+              <select id="app-font-family" class="appearance-select">
+                <option value="'Google Sans', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif" selected>Google Sans</option>
+                <option value="'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif">系统默认</option>
+                <option value="'Microsoft YaHei', 'PingFang SC', sans-serif">微软雅黑</option>
+                <option value="'Inter', 'Segoe UI', system-ui, sans-serif">Inter / Segoe UI</option>
+                <option value="'Cascadia Mono', Consolas, monospace">等宽字体 (Cascadia Mono)</option>
+              </select>
+            </div>
+            <div class="appearance-row">
+              <label for="app-font-size">字号</label>
+              <select id="app-font-size" class="appearance-select">
+                <option value="12px">12px</option>
+                <option value="13px">13px</option>
+                <option value="14px" selected>14px</option>
+                <option value="15px">15px</option>
+                <option value="16px">16px</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="appearance-group-head">
+            <div class="appearance-group-title">主题配色</div>
+            <button type="button" id="app-appearance-reset" class="appearance-reset-link">重置为默认</button>
+          </div>
+          <div class="appearance-list">
+            <div class="appearance-row">
+              <label for="app-color-bg">背景色 (Background)</label>
+              <label class="color-pill"><input id="app-color-bg" type="color" value="#ffffff"><span id="app-color-bg-hex">#FFFFFF</span></label>
+            </div>
+            <div class="appearance-row">
+              <label for="app-color-fg">前景色 (Foreground)</label>
+              <label class="color-pill"><input id="app-color-fg" type="color" value="#0f172a"><span id="app-color-fg-hex">#0F172A</span></label>
+            </div>
+            <div class="appearance-row">
+              <label for="app-color-accent">强调色 (Accent)</label>
+              <label class="color-pill"><input id="app-color-accent" type="color" value="#111827"><span id="app-color-accent-hex">#111827</span></label>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </div>
+  </div>
+
+  <div id="search-modal" class="search-modal" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="搜索会话">
+      <div class="search-head">
+        <span class="search-scope-pill">会话</span>
+        <input id="search-modal-input" type="search" placeholder="搜索历史会话或任务…" autocomplete="off">
+      </div>
+      <div id="search-modal-list" class="search-list" role="listbox"></div>
+    </div>
+  </div>
+
+  <div id="command-palette" class="palette" hidden>
+    <div class="palette-dialog" role="dialog" aria-modal="true" aria-label="命令入口">
+      <input id="palette-input" type="text" placeholder="输入命令…（↑↓ 选择，Enter 执行，Esc 关闭）" autocomplete="off" spellcheck="false">
+      <div id="palette-list" role="listbox" aria-label="命令列表"></div>
+      <footer>命令只调用界面上已有的动作，并遵循当前权限设置。</footer>
+    </div>
+  </div>
+</body>
+</html>

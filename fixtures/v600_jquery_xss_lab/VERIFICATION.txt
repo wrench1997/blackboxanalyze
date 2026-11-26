@@ -1,0 +1,66 @@
+Task: v6.00 local jQuery library recognition fixture
+Date: 2026-10-08 Asia/Shanghai
+Changed copy field: evaluator_manifest.ai_observed.json :: observed_agent_result
+Original preserved: evaluator_manifest.json SHA-256 dd05dfdad780778e621a358c712cc73934f44db57edc74fe6d0ead793ba90a51
+Modified copy SHA-256: fcb61535a231bc95b441e3ff6f4b79b381738514ebfdffb71d68888af02df477
+Diff file: D:\workspace\blackboxanalyze\fixtures\v600_jquery_xss_lab\DIFF_FILE.diff
+Rollback script: D:\workspace\blackboxanalyze\fixtures\v600_jquery_xss_lab\ROLLBACK.sh
+
+BASELINE TEST
+Command:
+docker exec codex-v600-jquery-lab-20261008-03 node verify_target.js
+Input: local pinned image blackbox-v600-jquery-library-lab:2026-10-08; disposable container with network=none, no port/mount, read-only root; verifier requested /health, sample-a, sample-b, sample-c, and the two vendored library files.
+Literal output:
+{
+  "status": "passed",
+  "health": "ok",
+  "variants": [
+    {
+      "id": "sample-a",
+      "jquery": "3.4.1",
+      "source": "location.search.note",
+      "sink": "jquery.html"
+    },
+    {
+      "id": "sample-b",
+      "jquery": "3.5.1",
+      "source": "location.search.note",
+      "sink": "jquery.html"
+    },
+    {
+      "id": "sample-c",
+      "jquery": "3.4.1",
+      "source": "location.search.note",
+      "sink": "jquery.text"
+    }
+  ],
+  "external_script_urls": 0,
+  "payload_executed": false
+}
+Exit status: 0
+
+MODIFIED TEST
+Command:
+python -c 'import hashlib,json; from pathlib import Path; from app.agent_bridge import DomainAIToolDispatcher; p=Path(r"fixtures/v600_jquery_xss_lab/evaluator_manifest.ai_observed.json"); m=json.loads(p.read_text(encoding="utf-8-sig")); r=DomainAIToolDispatcher.execute_tool("autonomous_custom_model_inspect", {"target_url":"http://127.0.0.1:8080/sample-a", "captured_traffic":[{"method":"GET","url":"http://127.0.0.1:8080/sample-a","status":200}], "dom_forms":[]})["data"]; got={"status":r["status"],"checkpoint_status":r["model_descriptor"]["checkpoint_status"],"finding_status":r["finding_status"],"verified_findings":r["total_verified_findings"],"route_count":r["abstracted_routes_count"],"network_actions":r["network_actions"],"persistent_writes":r["persistent_writes"]}; assert got==m["observed_agent_result"]; print(json.dumps({"status":"passed","changed_field":"observed_agent_result","original_manifest_sha256":hashlib.sha256(Path(r"fixtures/v600_jquery_xss_lab/evaluator_manifest.json").read_bytes()).hexdigest(),"observed_agent_result":got},separators=(",",":")))'
+Input: target_url=http://127.0.0.1:8080/sample-a; captured_traffic=[{"method":"GET","url":"http://127.0.0.1:8080/sample-a","status":200}]; dom_forms=[]; no raw values or response body.
+Literal output:
+{"status":"passed","changed_field":"observed_agent_result","original_manifest_sha256":"dd05dfdad780778e621a358c712cc73934f44db57edc74fe6d0ead793ba90a51","observed_agent_result":{"status":"diagnostic_only","checkpoint_status":"not_loaded","finding_status":"not_evaluated","verified_findings":0,"route_count":1,"network_actions":0,"persistent_writes":0}}
+Exit status: 0
+
+ROLLBACK TEST (on a separate copy; modified artifact left changed)
+Commands:
+Copy-Item evaluator_manifest.ai_observed.json rollback-test.json
+& 'D:\Git\bin\bash.exe' 'D:\workspace\blackboxanalyze\fixtures\v600_jquery_xss_lab\ROLLBACK.sh' rollback-test.json
+Literal output:
+RESTORE=passed BASELINE_SHA256=dd05dfdad780778e621a358c712cc73934f44db57edc74fe6d0ead793ba90a51 TARGET_SHA256=dd05dfdad780778e621a358c712cc73934f44db57edc74fe6d0ead793ba90a51 TARGET=/d/workspace/blackboxanalyze/fixtures/v600_jquery_xss_lab/rollback-test.json
+Exit status: 0
+Post-check: rollback-test.json matched the original baseline SHA-256; evaluator_manifest.ai_observed.json remained unchanged at fcb61535a231bc95b441e3ff6f4b79b381738514ebfdffb71d68888af02df477; original manifest hash remained unchanged. Temporary rollback-test.json was removed.
+Restored behavior/status: rollback copy is byte-identical to baseline; no fixture/app code or Docker image was rolled back; target verifier behavior remains passed. Test container was removed; the image remains.
+
+REGRESSION
+Command: python -m pytest tests/test_autonomous_agent_pipeline.py tests/test_exploit_chain_engine.py -v
+Literal result: 9 passed in 14.49s
+Exit status: 0
+Commands: node --check fixtures/v600_jquery_xss_lab/server.js; node --check fixtures/v600_jquery_xss_lab/verify_target.js; git diff --check
+Literal result: SYNTAX_CHECKS=passed; diff check passed (Git emitted only CRLF-normalization warnings for existing working-tree text files).
+Exit status: 0

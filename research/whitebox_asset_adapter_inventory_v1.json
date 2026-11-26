@@ -1,0 +1,95 @@
+{
+  "schema": "bba-whitebox-asset-adapter-inventory-v1",
+  "version": 1,
+  "policy": "append_only_asset_ids; source_presence_is_not_runtime_or_accuracy_evidence",
+  "assets": [
+    {
+      "asset_id": "browser_script_cpg",
+      "label": "浏览器脚本 AST/CPG 与 source→sink 候选",
+      "adapter_status": "task_adapter_partial",
+      "entrypoints": ["app/browser_source_analysis.py", "app/browser_source_cpg.py", "app/browser_source_flow.py"],
+      "implementation_sources": ["app/browser_source_worker.py", "app/browser_source_successor.py", "desktop/renderer.js"],
+      "scope": "当前页面脚本的抽象语法、局部有向数据流和证据投影；只生成静态候选",
+      "limits": ["source_sink_catalog_is_heuristic", "sanitization_and_runtime_reachability_not_proven", "unsupported_or_truncated_inputs_remain_partial"],
+      "runtime_status": "not_observed",
+      "accuracy_status": "not_evaluated"
+    },
+    {
+      "asset_id": "repository_static_cpg",
+      "label": "授权源码快照上的多文件 CPG/污点候选",
+      "adapter_status": "task_adapter_partial",
+      "entrypoints": ["desktop/main.cjs", "app/audit_tasks_api.py", "app/repository_whitebox.py", "app/repository_whitebox_worker.py"],
+      "implementation_sources": ["app/repository_whitebox_evidence.py", "app/cpg_engine/global_cpg.py", "app/cpg_engine/universal_cpg.py", "app/cpg_engine/ast_dataflow.py", "app/cpg_engine/taint_engine.py"],
+      "scope": "用户确认的文件集合绑定 task/selection/hash；返回有向 DFG/PARAM_IN/RETURN 证据与逐文件覆盖",
+      "limits": ["source_sink_catalog_is_heuristic", "python_cross_file_binding_is_narrow", "go_java_directed_path_adapter_unavailable", "guard_semantics_and_os_isolation_not_verified"],
+      "runtime_status": "not_observed",
+      "accuracy_status": "not_evaluated"
+    },
+    {
+      "asset_id": "route_cpg_scope_projection",
+      "label": "静态 FastAPI route 与 CPG endpoint 坐标关联",
+      "adapter_status": "task_adapter_static_only",
+      "entrypoints": ["app/repository_route_analysis.py", "app/repository_evidence_projection.py", "desktop/task-report-export.cjs"],
+      "implementation_sources": ["desktop/renderer.js", "research/bba_route_cpg_scope_association_v1.schema.json"],
+      "scope": "同一快照的 file ref、直接 FastAPI handler 行范围和顶层 CPG scope 坐标投影",
+      "limits": ["lexical_scope_overlap_only", "does_not_prove_request_trigger_or_runtime_dataflow", "dynamic_routes_and_unresolved_mounts_remain_incomplete"],
+      "runtime_status": "not_observed",
+      "accuracy_status": "not_evaluated"
+    },
+    {
+      "asset_id": "joined_fixture_dispatch_proof",
+      "label": "签名式 disposable fixture route→handler 回执",
+      "adapter_status": "fixture_adapter_only",
+      "entrypoints": ["app/joined_route_dispatch.py", "app/audit_task_store.py", "desktop/main.cjs"],
+      "implementation_sources": ["app/joined_evidence_binding.py", "app/audit_tasks_api.py", "desktop/renderer.js", "desktop/task-report-export.cjs"],
+      "scope": "独立信任根、当前源码/部署绑定及已记录 observation id 下的 loopback fixture handler return",
+      "limits": ["requires_operator_trusted_runtime_signer", "disposable_fixture_scope_only", "does_not_prove_vulnerability_or_production_route_mapping"],
+      "runtime_status": "not_observed",
+      "accuracy_status": "not_evaluated"
+    },
+    {
+      "asset_id": "bsir_business_contracts",
+      "label": "BSIR 与业务安全合同引擎",
+      "adapter_status": "candidate_task_adapter_unverified",
+      "entrypoints": ["app/repository_whitebox_worker.py", "app/repository_evidence_projection.py"],
+      "implementation_sources": ["app/repository_whitebox.py", "app/deepseek_task_chat.py", "app/cpg_engine/bsir_projector.py", "app/cpg_engine/business_security_ir.py", "app/cpg_engine/business_contracts.py", "desktop/task-report-export.cjs"],
+      "scope": "将静态合同引擎候选绑定当前 task/selection/file hashes，只向模型与报告提供去标识坐标和证据哈希",
+      "limits": ["contract_engine_signal_not_independently_validated", "no_rule_id_verdict_explanation_or_source_snippet_in_model_context", "zero_candidates_do_not_prove_safety", "no_blackbox_request_to_business_dataflow_binding", "runtime_accuracy_and_cve_reachability_not_evaluated"],
+      "runtime_status": "not_observed",
+      "accuracy_status": "not_evaluated"
+    },
+    {
+      "asset_id": "library_contract_logic_evidence",
+      "label": "JS/TS 库合同与语义逻辑候选",
+      "adapter_status": "research_only_pending_adapter",
+      "entrypoints": [],
+      "implementation_sources": ["app/cpg_engine/library_contract_ir.py", "app/cpg_engine/library_contract_solver.py", "app/cpg_engine/semantic_logic_evidence.py", "app/cpg_engine/javascript_package.py"],
+      "scope": "多文件 JS/TS 库的合同 provenance、CFG/DFG 证据和候选违反状态",
+      "limits": ["not_bound_to_current_desktop_source_task", "naming_heuristics_are_discovery_only", "typed_behavioral_oracle_required"],
+      "runtime_status": "not_observed",
+      "accuracy_status": "not_evaluated"
+    },
+    {
+      "asset_id": "dependency_evaluation_bundles",
+      "label": "任务绑定的 npm manifest/lockfile 与本地精确版本对",
+      "adapter_status": "candidate_task_adapter_unverified",
+      "entrypoints": ["desktop/dependency-selection.cjs", "app/dependency_snapshot.py", "app/audit_tasks_api.py", "app/audit_task_store.py"],
+      "implementation_sources": ["research/analysis_trace_cve_catalog_v1.json", "app/pg584_dependency_bundle.py", "app/dependency_complete_regions.py", "app/deepseek_task_chat.py", "desktop/main.cjs", "desktop/renderer.js", "desktop/task-report-export.cjs"],
+      "scope": "本机显式选择 package.json 与最多一个 npm lockfile，绑定当前 source_only/joined task、文件哈希和本地 allowlisted vulnerable/fixed 精确版本对；不联网、不安装或执行依赖",
+      "limits": ["candidate_adapter_not_runtime_or_accuracy_validated", "local_catalog_exact_pairs_only_no_advisory_ranges_or_other_ecosystems", "missing_lockfile_or_catalog_source_gap_is_not_evaluated", "direct_manifest_lock_mismatch_suppresses_exact_pair_classification", "dependency_selection_is_task_bound_not_source_root_or_build_bound", "same_task_co_presence_is_not_a_blackbox_whitebox_link", "lockfile_version_does_not_bind_application_package_bytes", "version_match_is_not_deployment_or_component_reachability", "no_runtime_effect_oracle", "no_vulnerability_or_safety_claim", "model_projection_excludes_package_version_cve_and_match_metadata"],
+      "runtime_status": "not_observed",
+      "accuracy_status": "not_evaluated"
+    },
+    {
+      "asset_id": "repair_candidates",
+      "label": "最小修复与补丁候选",
+      "adapter_status": "legacy_candidate_pending_adapter",
+      "entrypoints": [],
+      "implementation_sources": ["app/logic_agent/repair_planner.py", "app/logic_agent/js_package_repair_planner.py", "app/pg417_auto_remediator.py"],
+      "scope": "生成需人工复核的内存 diff/修复候选；与检测证据及验证结果分开",
+      "limits": ["no_current_task_bound_review_adapter", "must_not_write_user_source_automatically", "typed_regression_required"],
+      "runtime_status": "not_observed",
+      "accuracy_status": "not_evaluated"
+    }
+  ]
+}

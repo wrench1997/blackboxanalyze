@@ -1,0 +1,154 @@
+/**
+ * Blackbox Analyze tools for the DeepSeek Harness agent loop.
+ *
+ * The harness owns the loop (goals, steering, pause, approvals, approvals-through-policy); this
+ * plugin only exposes what the audit service already knows.  Every tool is a thin, bounded call to
+ * the local audit API, so the product keeps its ledger and its report as the single source of truth.
+ *
+ * Configuration: BBA_AUDIT_API (default http://127.0.0.1:8000).
+ */
+import { defineTool } from '@deepseek-ai/dsh-tools'
+
+export const name = 'bbox-analyze-audit'
+export const inject = ['tools']
+
+const BASE = (process.env.BBA_AUDIT_API || 'http://127.0.0.1:8000').replace(/\/+$/, '')
+
+async function call(path, { method = 'GET', body, signal } = {}) {
+  const response = await fetch(BASE + path, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    signal,
+  })
+  const text = await response.text()
+  let parsed = null
+  try { parsed = text ? JSON.parse(text) : null } catch { parsed = { raw: text.slice(0, 400) } }
+  if (!response.ok) {
+    throw new Error(`audit_api_${response.status}: ${text.slice(0, 200)}`)
+  }
+  return parsed
+}
+
+const FIXTURE_PORTS = new Set(['18761', '18762', '19791', '19793']);
+
+/** Loopback fixture origins are the supported fast path; everything else needs the user. */
+function isFixtureOrigin(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:'
+      && (url.hostname === '127.0.0.1' || url.hostname === 'localhost')
+      && FIXTURE_PORTS.has(url.port);
+  } catch {
+    return false;
+  }
+}
+
+export function apply(ctx) {
+  // Approval is driven by the sandbox/permission preset, not by a tool asking for it: a root-level
+  // plugin listener on `tools/pre-execute` never fires in this profile (verified r194).  The client
+  // side of `approval/request` is implemented in desktop/dsh-bridge.cjs for the operations the
+  // runtime does gate.
+  ctx.tools.register(defineTool({
+    name: 'bba_audit_status',
+    description: 'Read the Blackbox Analyze audit service status (read-only). Use it to confirm the '
+      + 'local audit service is reachable before opening a task.',
+    parameters: {},
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute(_args, exec) {
+      const capabilities = await call('/api/audit/capabilities', { signal: exec.signal })
+      const tasks = await call('/api/audit/tasks?limit=1', { signal: exec.signal })
+      return {
+        reachable: true,
+        stage: capabilities?.stage ?? null,
+        status: capabilities?.status ?? null,
+        open_tasks: Array.isArray(tasks?.tasks) ? tasks.tasks.length : 0,
+      }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'bba_explain_crossing',
+    description: 'Read the cross-script write locations the audit service located for the newest '
+      + 'task, including whether the writing function checks a dangerous key (sink_guard). Use it '
+      + 'before claiming anything about prototype pollution: a guarded sink and an unguarded one '
+      + 'are different findings.',
+    parameters: {
+      task_id: { type: 'string', description: 'Task id; omit to use the newest task' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute(args, exec) {
+      let taskId = typeof args.task_id === 'string' && args.task_id ? args.task_id : null
+      if (!taskId) {
+        const listed = await call('/api/audit/tasks?limit=1', { signal: exec.signal })
+        const tasks = Array.isArray(listed?.tasks) ? listed.tasks : []
+        taskId = tasks.length ? tasks[tasks.length - 1].id : null
+      }
+      if (!taskId) return { state: 'no_task', locations: [] }
+      const report = await call(`/api/audit/tasks/${taskId}/report`, { signal: exec.signal })
+      const assessment = report?.structured_effect_assessment ?? {}
+      const rows = Array.isArray(assessment.static_cross_script_locations)
+        ? assessment.static_cross_script_locations.slice(0, 4) : []
+      return {
+        state: rows.length ? 'observed' : 'not_recorded',
+        task_id: taskId,
+        location_status: assessment.affected_location?.status ?? null,
+        locations: rows,
+        note: 'Rows are static locations. sink_guard says whether the writing function itself '
+          + 'checks a dangerous key; a guard does not by itself rule the write out.',
+      }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'bba_open_task',
+    description: 'Open a bounded audit task for one exact origin (loopback fixture origins need no '
+      + 'further authorization). Returns the task id used by every later tool.',
+    parameters: {
+      target_url: { type: 'string', required: true, description: 'Exact origin to audit, e.g. http://127.0.0.1:19793/' },
+      max_actions: { type: 'number', description: 'Upper bound on dispatched actions (default 4)' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute(args, exec) {
+      // Loopback fixtures are the supported fast path; anything else is a real target and must be
+      // confirmed by the user before we touch it. Approval is asked by the tool that acts, because
+      // the harness pipeline never asks for tools (see r195).
+      const target = String(args.target_url || '');
+      if (!isFixtureOrigin(target)) {
+        // `ctx.get` never throws when the service is absent, so the plugin still loads without it.
+        const approval = typeof ctx.get === 'function' ? ctx.get('approval') : ctx.approval;
+        if (!approval || typeof approval.request !== 'function' || !exec.agent) {
+          return { state: 'approval_unavailable', target_origin: target, task_id: null,
+            reason: '这个 profile 没有审批通道，非夹具目标不会被执行' };
+        }
+        const outcome = await approval.request({
+          agent: exec.agent,
+          toolName: 'bba_open_task',
+        });
+        if (outcome !== 'allowed-once') {
+          return { state: 'not_authorized', target_origin: target, task_id: null, outcome };
+        }
+      }
+      const created = await call('/api/audit/tasks', {
+        method: 'POST',
+        signal: exec.signal,
+        body: {
+          target_url: args.target_url,
+          mode: 'website_frontend_only',
+          max_actions: Number.isSafeInteger(args.max_actions) && args.max_actions > 0 ? args.max_actions : 4,
+        },
+      })
+      return { task_id: created?.id ?? null, target_origin: created?.target_origin ?? null,
+        status: created?.status ?? null }
+    },
+  }))
+}

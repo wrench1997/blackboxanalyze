@@ -1,0 +1,117 @@
+{
+  "schema": "pg331-unproduced-ontology-fields-v1",
+  "ontology": "research/pg331_web_token_ontology_v1.json",
+  "cohorts_scanned": 69,
+  "rows_scanned": 67706,
+  "ontology_fields": 170,
+  "fields_observed_somewhere": 107,
+  "fields_observed_in_no_cohort": 63,
+  "fields_observed_only_in_the_real_row": 47,
+  "fields_never_observed_anywhere_scanned": 16,
+  "share_unproduced": 0.370588,
+  "witness_row": "research/pg331_auth_state_row_v1/row.json",
+  "witness_only_by_axis": {
+    "auth_state": [
+      "auth_scope_class",
+      "classification_basis",
+      "cookie_count_bucket",
+      "credential_class_present",
+      "http_only_cookie_present",
+      "import_mode",
+      "secure_cookie_present",
+      "session_role_class",
+      "state"
+    ],
+    "browser_action_history": [
+      "action_count",
+      "control_type",
+      "event_type",
+      "form_control_count",
+      "form_method",
+      "form_required_count",
+      "included_count",
+      "input_kind",
+      "page_binding",
+      "same_origin_form",
+      "semantic_role",
+      "state",
+      "target_tag",
+      "truncated",
+      "window_truncated"
+    ],
+    "browser_http_history": [
+      "content_type_class",
+      "declared_length_bucket",
+      "included_count",
+      "method",
+      "observation_count",
+      "observation_scope",
+      "omitted_query_key_count",
+      "page_binding",
+      "query_key_count",
+      "query_key_shape",
+      "redirect_count",
+      "redirect_status_code",
+      "resource_type",
+      "response_page_binding",
+      "response_state",
+      "status_class",
+      "truncated",
+      "window_truncated"
+    ],
+    "navigation": [
+      "link_scheme_class"
+    ],
+    "request_transport": [
+      "parameter_placement",
+      "parameter_projection_state",
+      "parameters_truncated"
+    ],
+    "response_transport": [
+      "csp_script_policy_class"
+    ]
+  },
+  "unproduced_by_axis": {
+    "browser_action_history": [
+      "control_state"
+    ],
+    "browser_http_history": [
+      "form_submission_binding",
+      "request_body_length_bucket",
+      "request_body_shape",
+      "request_encoding_chain",
+      "request_item_count_bucket",
+      "request_media_type_class",
+      "request_parameter_projection_state",
+      "request_shape_state",
+      "transport_error_class"
+    ],
+    "javascript_surface": [
+      "captured_script_count",
+      "cpg_coverage_class",
+      "cpg_unavailable_count",
+      "omitted_script_count",
+      "parse_failure_count",
+      "source_coverage_class"
+    ]
+  },
+  "produced_field_counts": {
+    "belief_and_replay": 17,
+    "document_structure": 18,
+    "failure_feedback": 13,
+    "javascript_surface": 16,
+    "navigation": 12,
+    "request_transport": 19,
+    "response_transport": 12
+  },
+  "reading": {
+    "what_this_means": "`fields_observed_in_no_cohort` counts ontology fields with no observed value in any of the scanned cohorts; `witness_only_by_axis` splits off the ones a newer path (the real task-ledger row) can already emit, so what remains in `unproduced_by_axis` is the part no scanned producer has ever emitted",
+    "not_the_same_as": "`field_not_observed` on a specific row says that row did not capture it; this probe says no scanned producer ever captured it anywhere",
+    "what_it_does_not_say": "it does not say the field is useless: a producer outside this scan may emit it, and the ontology may be intentionally ahead of the producers"
+  },
+  "not_claimed": [
+    "no ontology, tokenizer, projection or cohort change was made",
+    "not a vulnerability finding",
+    "absence in these cohorts is not proof that no code path can emit the field; the witness row is itself only one path and one target"
+  ]
+}

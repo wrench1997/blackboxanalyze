@@ -1,0 +1,1305 @@
+{
+  "experiment_id": "PG-589-FIXES-1234-DOUBLE-BLIND-V1",
+  "created_at": "2026-09-28T06:19:24Z",
+  "checkpoint": "pg588_checkpoint_final.pt",
+  "checkpoint_note": "PG-588 weights UNCHANGED; only input feature engineering improved",
+  "protocol": "pg588_expanded_blind_protocol_v1.json",
+  "fixes_applied": [
+    "Fix1: PROTOTYPE_EQUALITY_CHECK_GUARD - defensive if(x==='__proto__') no longer scores as Hazard",
+    "Fix2: k-hop diff-focused subgraph expansion in _diff_masks for large sparse graphs",
+    "Fix3: Diff-anchored slicing - changed files always included via anchored_files param",
+    "Fix4: OBJECT_DEFINE_PROPERTY_SAFE_GUARD - Object.defineProperty no longer scores as Hazard",
+    "Fix5: Lossless anonymous regex char class parsing (string/bytes compatibility)",
+    "Fix6: Diff-mask local ID normalization (eliminates sequential variable index drift)"
+  ],
+  "summary": {
+    "baseline_9": {
+      "count": 9,
+      "pair_direction_accuracy": "9/9 (100.0%)",
+      "single_v_recall": "9/9 (100.0%)",
+      "single_f_clean": "9/9 (100.0%)",
+      "avg_margin": 0.6997,
+      "raw_pair_direction": 1.0
+    },
+    "expansion_20": {
+      "count": 20,
+      "pair_direction_accuracy": "19/20 (95.0%)",
+      "single_v_recall": "18/20 (90.0%)",
+      "single_f_clean": "17/20 (85.0%)",
+      "avg_margin": 0.718,
+      "raw_pair_direction": 0.95
+    },
+    "overall_29": {
+      "count": 29,
+      "pair_direction_accuracy": "28/29 (96.6%)",
+      "single_v_recall": "27/29 (93.1%)",
+      "single_f_clean": "26/29 (89.7%)",
+      "avg_margin": 0.7124,
+      "raw_pair_direction": 0.9655172413793104
+    }
+  },
+  "reference_pg588": {
+    "pair_direction_accuracy": "20/29 (69.0%)",
+    "avg_margin": 0.1652
+  },
+  "rows": [
+    {
+      "pair_id": "CVE-2018-3749::deap",
+      "package": "deap",
+      "cve_id": "CVE-2018-3749",
+      "track": "baseline_9",
+      "pv": 0.8467,
+      "pf": 0.1763,
+      "margin": 0.6703,
+      "pair_direction": true,
+      "sv": 0.9773,
+      "sf": 0.1763,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\deap_1.0.0\\package\\lib\\deap.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\deap_1.0.1\\package\\lib\\deap.js"
+      ],
+      "info_v": {
+        "slice_sha256": "65fc36e0ef400a9b6635fc9e5a51d6b5f0a2da56edb6513663c60c94637c6da7",
+        "slice_method": "public_source_set",
+        "slice_files": 4,
+        "slice_bytes": 4922,
+        "graph_nodes": 171,
+        "graph_edges": 689,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "ab7cd91df0da56f448b75518f7cbe0ea8ea8fc69415691e35f00c214afa0e111",
+        "slice_method": "public_source_set",
+        "slice_files": 4,
+        "slice_bytes": 5018,
+        "graph_nodes": 177,
+        "graph_edges": 724,
+        "guard_nodes": 1,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2019-10806::vega-util",
+      "package": "vega-util",
+      "cve_id": "CVE-2019-10806",
+      "track": "baseline_9",
+      "pv": 0.8082,
+      "pf": 0.0812,
+      "margin": 0.727,
+      "pair_direction": true,
+      "sv": 0.9241,
+      "sf": 0.0812,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\vega-util_1.13.0\\package\\src\\mergeConfig.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\vega-util_1.13.1\\package\\src\\mergeConfig.js"
+      ],
+      "info_v": {
+        "slice_sha256": "68bf2325e722619a",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 4,
+        "slice_bytes": 2467,
+        "graph_nodes": 59,
+        "graph_edges": 278,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "68bf2325e722619a",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 4,
+        "slice_bytes": 2565,
+        "graph_nodes": 66,
+        "graph_edges": 319,
+        "guard_nodes": 2,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2020-28442::js-data",
+      "package": "js-data",
+      "cve_id": "CVE-2020-28442",
+      "track": "baseline_9",
+      "pv": 0.7313,
+      "pf": 0.1969,
+      "margin": 0.5344,
+      "pair_direction": true,
+      "sv": 0.9959,
+      "sf": 0.3262,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\js-data_3.0.9\\package\\src\\utils.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\js-data_3.0.10\\package\\src\\utils.js"
+      ],
+      "info_v": {
+        "slice_sha256": "98514c52622ad060",
+        "slice_method": "anchor_files_only",
+        "slice_files": 2,
+        "slice_bytes": 49267,
+        "graph_nodes": 672,
+        "graph_edges": 3108,
+        "guard_nodes": 10,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "98514c52622ad060",
+        "slice_method": "anchor_files_only",
+        "slice_files": 2,
+        "slice_bytes": 49438,
+        "graph_nodes": 678,
+        "graph_edges": 3135,
+        "guard_nodes": 12,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7608::yargs-parser",
+      "package": "yargs-parser",
+      "cve_id": "CVE-2020-7608",
+      "track": "baseline_9",
+      "pv": 0.956,
+      "pf": 0.1049,
+      "margin": 0.8511,
+      "pair_direction": true,
+      "sv": 0.956,
+      "sf": 0.1049,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\yargs-parser_13.1.1\\package\\index.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\yargs-parser_13.1.2\\package\\index.js"
+      ],
+      "info_v": {
+        "slice_sha256": "ce8c2f4537535da9b7f375b1504e0d0ad98c7b3049b72fac4349f5ff9e221bf6",
+        "slice_method": "public_source_set",
+        "slice_files": 2,
+        "slice_bytes": 29110,
+        "graph_nodes": 716,
+        "graph_edges": 5040,
+        "guard_nodes": 16,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "e9affd7990a61e3a1880e13a7e617a202dcad878bd7eb4f81b6f96f7cec32ad5",
+        "slice_method": "public_source_set",
+        "slice_files": 2,
+        "slice_bytes": 29608,
+        "graph_nodes": 722,
+        "graph_edges": 5071,
+        "guard_nodes": 17,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7707::property-expr",
+      "package": "property-expr",
+      "cve_id": "CVE-2020-7707",
+      "track": "baseline_9",
+      "pv": 0.8364,
+      "pf": 0.2618,
+      "margin": 0.5746,
+      "pair_direction": true,
+      "sv": 0.9241,
+      "sf": 0.4539,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\property-expr_2.0.2\\package\\compiler.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\property-expr_2.0.2\\package\\index.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\property-expr_2.0.3\\package\\compiler.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\property-expr_2.0.3\\package\\index.js"
+      ],
+      "info_v": {
+        "slice_sha256": "e5e2232fc12026bc14cca4179b77782770d5e5384a27afa522e1faab6d7a3aff",
+        "slice_method": "public_source_set",
+        "slice_files": 2,
+        "slice_bytes": 5155,
+        "graph_nodes": 166,
+        "graph_edges": 704,
+        "guard_nodes": 5,
+        "projection": "span",
+        "anchor_count": 2
+      },
+      "info_f": {
+        "slice_sha256": "5d52e804b141dc9cef8290ba63f2260bbd9358093c4d6a6679cf6741f8f7b728",
+        "slice_method": "public_source_set",
+        "slice_files": 2,
+        "slice_bytes": 5574,
+        "graph_nodes": 175,
+        "graph_edges": 745,
+        "guard_nodes": 9,
+        "projection": "span",
+        "anchor_count": 2
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7765::@firebase/util",
+      "package": "@firebase/util",
+      "cve_id": "CVE-2020-7765",
+      "track": "baseline_9",
+      "pv": 0.9877,
+      "pf": 0.0834,
+      "margin": 0.9043,
+      "pair_direction": true,
+      "sv": 0.9855,
+      "sf": 0.0834,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\_firebase_util_0.3.3-2020926155854\\package\\dist\\index.esm.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\_firebase_util_0.3.3-2020926155854\\package\\dist\\index.esm2017.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\_firebase_util_0.3.3-2020926155854\\package\\dist\\index.node.cjs.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\_firebase_util_0.3.4\\package\\dist\\index.esm.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\_firebase_util_0.3.4\\package\\dist\\index.esm2017.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\_firebase_util_0.3.4\\package\\dist\\index.node.cjs.js"
+      ],
+      "info_v": {
+        "slice_sha256": "b43656f9dc88cb32",
+        "slice_method": "anchor_files_only",
+        "slice_files": 3,
+        "slice_bytes": 121315,
+        "graph_nodes": 1834,
+        "graph_edges": 8681,
+        "guard_nodes": 5,
+        "projection": "span",
+        "anchor_count": 3
+      },
+      "info_f": {
+        "slice_sha256": "b43656f9dc88cb32",
+        "slice_method": "anchor_files_only",
+        "slice_files": 3,
+        "slice_bytes": 121823,
+        "graph_nodes": 1840,
+        "graph_edges": 8705,
+        "guard_nodes": 7,
+        "projection": "span",
+        "anchor_count": 3
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7792::mout",
+      "package": "mout",
+      "cve_id": "CVE-2020-7792",
+      "track": "baseline_9",
+      "pv": 0.8307,
+      "pf": 0.1574,
+      "margin": 0.6733,
+      "pair_direction": true,
+      "sv": 0.9241,
+      "sf": 0.1573,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\mout_1.2.2\\package\\index.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\mout_1.2.2\\package\\object\\set.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\mout_1.2.2\\package\\src\\index.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\mout_1.2.2\\package\\src\\object\\set.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\mout_1.2.2\\package\\src\\string\\slugify.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\mout_1.2.2\\package\\string\\slugify.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\mout_1.2.3\\package\\index.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\mout_1.2.3\\package\\object\\set.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\mout_1.2.3\\package\\src\\index.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\mout_1.2.3\\package\\src\\object\\set.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\mout_1.2.3\\package\\src\\string\\slugify.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\mout_1.2.3\\package\\string\\slugify.js"
+      ],
+      "info_v": {
+        "slice_sha256": "aaa039a89785c76c7ed609d8afb46ec56d5f2518cd2dcc2eb45a211cfd3e0847",
+        "slice_method": "public_entry_import_closure",
+        "slice_files": 6,
+        "slice_bytes": 5563,
+        "graph_nodes": 60,
+        "graph_edges": 197,
+        "guard_nodes": 1,
+        "projection": "span",
+        "anchor_count": 6
+      },
+      "info_f": {
+        "slice_sha256": "3e05e28fa8b4ce763d94c43a4a6695dffb4fd526d0aeb3e96c30797b65ee5463",
+        "slice_method": "public_entry_import_closure",
+        "slice_files": 6,
+        "slice_bytes": 5924,
+        "graph_nodes": 64,
+        "graph_edges": 213,
+        "guard_nodes": 3,
+        "projection": "span",
+        "anchor_count": 6
+      }
+    },
+    {
+      "pair_id": "CVE-2021-23329::nested-object-assign",
+      "package": "nested-object-assign",
+      "cve_id": "CVE-2021-23329",
+      "track": "baseline_9",
+      "pv": 0.8635,
+      "pf": 0.2097,
+      "margin": 0.6538,
+      "pair_direction": true,
+      "sv": 0.9861,
+      "sf": 0.2097,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\nested-object-assign_1.0.3\\package\\lib\\nestedObjectAssign.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\nested-object-assign_1.0.4\\package\\lib\\nestedObjectAssign.js"
+      ],
+      "info_v": {
+        "slice_sha256": "9a7b48fe3eafe08ff26c9557a9bc648a1fcb0e351cc4de50e757f432bf914339",
+        "slice_method": "public_source_set",
+        "slice_files": 3,
+        "slice_bytes": 5476,
+        "graph_nodes": 158,
+        "graph_edges": 752,
+        "guard_nodes": 6,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "8d8705542a9d79a7a388b06156282858a594862c59f567e499274a4e1ac1d7c2",
+        "slice_method": "public_source_set",
+        "slice_files": 3,
+        "slice_bytes": 5614,
+        "graph_nodes": 164,
+        "graph_edges": 784,
+        "guard_nodes": 10,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2021-4279::fast-json-patch",
+      "package": "fast-json-patch",
+      "cve_id": "CVE-2021-4279",
+      "track": "baseline_9",
+      "pv": 0.9938,
+      "pf": 0.2849,
+      "margin": 0.7088,
+      "pair_direction": true,
+      "sv": 0.9921,
+      "sf": 0.2849,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\fast-json-patch_3.1.0\\package\\commonjs\\core.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\fast-json-patch_3.1.0\\package\\commonjs\\helpers.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\fast-json-patch_3.1.0\\package\\dist\\fast-json-patch.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\fast-json-patch_3.1.0\\package\\module\\core.mjs",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\fast-json-patch_3.1.0\\package\\module\\helpers.mjs"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\fast-json-patch_3.1.1\\package\\commonjs\\core.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\fast-json-patch_3.1.1\\package\\commonjs\\helpers.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\fast-json-patch_3.1.1\\package\\dist\\fast-json-patch.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\fast-json-patch_3.1.1\\package\\module\\core.mjs",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\fast-json-patch_3.1.1\\package\\module\\helpers.mjs"
+      ],
+      "info_v": {
+        "slice_sha256": "e90ad20a34b791fc",
+        "slice_method": "anchor_files_only",
+        "slice_files": 5,
+        "slice_bytes": 54471,
+        "graph_nodes": 921,
+        "graph_edges": 5962,
+        "guard_nodes": 16,
+        "projection": "span",
+        "anchor_count": 5
+      },
+      "info_f": {
+        "slice_sha256": "e90ad20a34b791fc",
+        "slice_method": "anchor_files_only",
+        "slice_files": 5,
+        "slice_bytes": 54987,
+        "graph_nodes": 921,
+        "graph_edges": 5966,
+        "guard_nodes": 16,
+        "projection": "span",
+        "anchor_count": 5
+      }
+    },
+    {
+      "pair_id": "CVE-2013-7371::connect",
+      "package": "connect",
+      "cve_id": "CVE-2013-7371",
+      "track": "expansion_20",
+      "pv": 0.8849,
+      "pf": 0.1579,
+      "margin": 0.727,
+      "pair_direction": true,
+      "sv": 0.9681,
+      "sf": 0.1579,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\connect_2.8.1\\package\\lib\\middleware\\methodOverride.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\connect_2.8.1\\package\\lib\\proto.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\connect_2.8.2\\package\\lib\\middleware\\methodOverride.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\connect_2.8.2\\package\\lib\\proto.js"
+      ],
+      "info_v": {
+        "slice_sha256": "bb0b453c76bad800",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 4,
+        "slice_bytes": 15101,
+        "graph_nodes": 296,
+        "graph_edges": 1317,
+        "guard_nodes": 8,
+        "projection": "span",
+        "anchor_count": 2
+      },
+      "info_f": {
+        "slice_sha256": "bb0b453c76bad800",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 4,
+        "slice_bytes": 15444,
+        "graph_nodes": 303,
+        "graph_edges": 1350,
+        "guard_nodes": 8,
+        "projection": "span",
+        "anchor_count": 2
+      }
+    },
+    {
+      "pair_id": "CVE-2018-1107::is-my-json-valid",
+      "package": "is-my-json-valid",
+      "cve_id": "CVE-2018-1107",
+      "track": "expansion_20",
+      "pv": 0.8325,
+      "pf": 0.2214,
+      "margin": 0.6111,
+      "pair_direction": true,
+      "sv": 0.98,
+      "sf": 0.2214,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\is-my-json-valid_2.17.1\\package\\formats.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\is-my-json-valid_2.17.2\\package\\formats.js"
+      ],
+      "info_v": {
+        "slice_sha256": "c2f3d5224f61d7faf9b03b9710171687b8ecbd88da7c0baa2ef0e7f41fa1c035",
+        "slice_method": "public_source_set",
+        "slice_files": 3,
+        "slice_bytes": 21038,
+        "graph_nodes": 548,
+        "graph_edges": 3157,
+        "guard_nodes": 18,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "26cc98c0b31f5e9c5c24bc9a902999fdf7aac84fc512e592d4fc27f1974d501e",
+        "slice_method": "public_source_set",
+        "slice_files": 3,
+        "slice_bytes": 20707,
+        "graph_nodes": 579,
+        "graph_edges": 3266,
+        "guard_nodes": 16,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2018-16982::opencc",
+      "package": "opencc",
+      "cve_id": "CVE-2018-16982",
+      "track": "expansion_20",
+      "pv": 0.3882,
+      "pf": 0.3882,
+      "margin": 0.0,
+      "pair_direction": false,
+      "sv": 0.3882,
+      "sf": 0.3882,
+      "single_v_detected": false,
+      "single_f_clean": true,
+      "anchored_files_v": [],
+      "anchored_files_f": [],
+      "info_v": {
+        "slice_sha256": "fcbf6593ce70ca68b9a7acefb9d8d3f211329cbc0adedb8609fffb51251eedf4",
+        "slice_method": "public_source_set",
+        "slice_files": 4,
+        "slice_bytes": 7002,
+        "graph_nodes": 76,
+        "graph_edges": 266,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 0
+      },
+      "info_f": {
+        "slice_sha256": "c0a4aa4efffb152f1e917ead9193ba5169a5eafde620f79f8108c3c266a27d55",
+        "slice_method": "public_source_set",
+        "slice_files": 4,
+        "slice_bytes": 7002,
+        "graph_nodes": 76,
+        "graph_edges": 266,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 0
+      }
+    },
+    {
+      "pair_id": "CVE-2018-17145::bcoin",
+      "package": "bcoin",
+      "cve_id": "CVE-2018-17145",
+      "track": "expansion_20",
+      "pv": 0.8579,
+      "pf": 0.1697,
+      "margin": 0.6882,
+      "pair_direction": true,
+      "sv": 0.3339,
+      "sf": 0.1697,
+      "single_v_detected": false,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\bcoin_1.0.1\\package\\lib\\pkg.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\bcoin_1.0.1\\package\\lib\\protocol\\networks.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\bcoin_1.0.2\\package\\lib\\pkg.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\bcoin_1.0.2\\package\\lib\\protocol\\networks.js"
+      ],
+      "info_v": {
+        "slice_sha256": "3258231a836d4bc1b5190c7fe3862f1ddac6db4203b246f06aa8df0911d3cb91",
+        "slice_method": "public_entry_import_closure",
+        "slice_files": 3,
+        "slice_bytes": 31057,
+        "graph_nodes": 200,
+        "graph_edges": 781,
+        "guard_nodes": 2,
+        "projection": "span",
+        "anchor_count": 2
+      },
+      "info_f": {
+        "slice_sha256": "62d720a2f4d23e0e857583e0d9240fc3cb2513b7570f2a4fcce27a27e369bef5",
+        "slice_method": "public_entry_import_closure",
+        "slice_files": 3,
+        "slice_bytes": 31136,
+        "graph_nodes": 200,
+        "graph_edges": 781,
+        "guard_nodes": 2,
+        "projection": "span",
+        "anchor_count": 2
+      }
+    },
+    {
+      "pair_id": "CVE-2018-3718::serve",
+      "package": "serve",
+      "cve_id": "CVE-2018-3718",
+      "track": "expansion_20",
+      "pv": 0.8229,
+      "pf": 0.0977,
+      "margin": 0.7252,
+      "pair_direction": true,
+      "sv": 0.9741,
+      "sf": 0.0977,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\serve_6.5.1\\package\\lib\\server.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\serve_6.5.2\\package\\lib\\server.js"
+      ],
+      "info_v": {
+        "slice_sha256": "ea60f572fde0e9afef18fb84cff03c2d3e86de209e3cb5fab37e02c720fb4378",
+        "slice_method": "public_source_set",
+        "slice_files": 7,
+        "slice_bytes": 18189,
+        "graph_nodes": 139,
+        "graph_edges": 462,
+        "guard_nodes": 3,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "e2e46150ad4356cb31b2a66f23e96231fc433087cc1f9db0bae3fb025fbfd3b3",
+        "slice_method": "public_source_set",
+        "slice_files": 7,
+        "slice_bytes": 18258,
+        "graph_nodes": 139,
+        "graph_edges": 462,
+        "guard_nodes": 3,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2019-10761::vm2",
+      "package": "vm2",
+      "cve_id": "CVE-2019-10761",
+      "track": "expansion_20",
+      "pv": 0.9423,
+      "pf": 0.243,
+      "margin": 0.6993,
+      "pair_direction": true,
+      "sv": 0.9527,
+      "sf": 0.4012,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\vm2_3.6.10\\package\\lib\\contextify.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\vm2_3.6.10\\package\\lib\\main.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\vm2_3.6.11\\package\\lib\\contextify.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\vm2_3.6.11\\package\\lib\\main.js"
+      ],
+      "info_v": {
+        "slice_sha256": "3bc79544a51dd3c465435f031f0b73b18b98e32ca8ae2e32cc21c1e71cc01bd5",
+        "slice_method": "runtime_entry_import_closure",
+        "slice_files": 3,
+        "slice_bytes": 37829,
+        "graph_nodes": 983,
+        "graph_edges": 7928,
+        "guard_nodes": 23,
+        "projection": "span",
+        "anchor_count": 2
+      },
+      "info_f": {
+        "slice_sha256": "9c91806ef7d74e5796f2af78f2a3aaaafaf54b6d0546b1e471b410a039ac471d",
+        "slice_method": "runtime_entry_import_closure",
+        "slice_files": 3,
+        "slice_bytes": 38391,
+        "graph_nodes": 991,
+        "graph_edges": 8396,
+        "guard_nodes": 23,
+        "projection": "span",
+        "anchor_count": 2
+      }
+    },
+    {
+      "pair_id": "CVE-2019-15598::tree-kill",
+      "package": "tree-kill",
+      "cve_id": "CVE-2019-15598",
+      "track": "expansion_20",
+      "pv": 0.9875,
+      "pf": 0.0962,
+      "margin": 0.8912,
+      "pair_direction": true,
+      "sv": 0.9816,
+      "sf": 0.1613,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\tree-kill_1.2.1\\package\\index.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\tree-kill_1.2.2\\package\\index.js"
+      ],
+      "info_v": {
+        "slice_sha256": "3a63feb56da7556a0e8f6572f9def9fa26070d364eebf0e9accc97576dabf0c9",
+        "slice_method": "public_source_set",
+        "slice_files": 2,
+        "slice_bytes": 4187,
+        "graph_nodes": 112,
+        "graph_edges": 488,
+        "guard_nodes": 5,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "596a331d8d95f2cfd5f622fa586d22f6435edf4304c5f7f13920fbf5dc606ef6",
+        "slice_method": "public_source_set",
+        "slice_files": 2,
+        "slice_bytes": 4416,
+        "graph_nodes": 117,
+        "graph_edges": 517,
+        "guard_nodes": 6,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2019-25102::simple-markdown",
+      "package": "simple-markdown",
+      "cve_id": "CVE-2019-25102",
+      "track": "expansion_20",
+      "pv": 0.9241,
+      "pf": 0.1199,
+      "margin": 0.8043,
+      "pair_direction": true,
+      "sv": 0.9241,
+      "sf": 0.1199,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\simple-markdown_0.6.0\\package\\simple-markdown.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\simple-markdown_0.6.1\\package\\simple-markdown.js"
+      ],
+      "info_v": {
+        "slice_sha256": "de8d42c3250d20b49e6c1b60a7fecfc1f0417a93290b75bd5ac5454d1896e4f1",
+        "slice_method": "public_source_set",
+        "slice_files": 2,
+        "slice_bytes": 65498,
+        "graph_nodes": 974,
+        "graph_edges": 5206,
+        "guard_nodes": 15,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "5a3954d39abb143752dc1d4a4431e6844d0c704944505091c2d5f9893ce483bb",
+        "slice_method": "public_source_set",
+        "slice_files": 2,
+        "slice_bytes": 65499,
+        "graph_nodes": 974,
+        "graph_edges": 5206,
+        "guard_nodes": 15,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2019-25155::dompurify",
+      "package": "dompurify",
+      "cve_id": "CVE-2019-25155",
+      "track": "expansion_20",
+      "pv": 0.9241,
+      "pf": 0.0794,
+      "margin": 0.8448,
+      "pair_direction": true,
+      "sv": 0.9241,
+      "sf": 0.0794,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\dompurify_1.0.10\\package\\dist\\purify.cjs.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\dompurify_1.0.10\\package\\dist\\purify.es.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\dompurify_1.0.10\\package\\dist\\purify.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\dompurify_1.0.11\\package\\dist\\purify.cjs.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\dompurify_1.0.11\\package\\dist\\purify.es.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\dompurify_1.0.11\\package\\dist\\purify.js"
+      ],
+      "info_v": {
+        "slice_sha256": "01e2f5edfc0e918f",
+        "slice_method": "anchor_files_only",
+        "slice_files": 3,
+        "slice_bytes": 92438,
+        "graph_nodes": 1258,
+        "graph_edges": 7050,
+        "guard_nodes": 20,
+        "projection": "span",
+        "anchor_count": 3
+      },
+      "info_f": {
+        "slice_sha256": "01e2f5edfc0e918f",
+        "slice_method": "anchor_files_only",
+        "slice_files": 3,
+        "slice_bytes": 93110,
+        "graph_nodes": 1270,
+        "graph_edges": 7160,
+        "guard_nodes": 20,
+        "projection": "span",
+        "anchor_count": 3
+      }
+    },
+    {
+      "pair_id": "CVE-2020-13961::strapi",
+      "package": "strapi",
+      "cve_id": "CVE-2020-13961",
+      "track": "expansion_20",
+      "pv": 0.9641,
+      "pf": 0.085,
+      "margin": 0.8792,
+      "pair_direction": true,
+      "sv": 0.9841,
+      "sf": 0.085,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\strapi_3.0.1\\package\\lib\\commands\\develop.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\strapi_3.0.2\\package\\lib\\commands\\develop.js"
+      ],
+      "info_v": {
+        "slice_sha256": "b8d1026eb4f5b99f",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 15,
+        "slice_bytes": 34326,
+        "graph_nodes": 764,
+        "graph_edges": 2868,
+        "guard_nodes": 16,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "b8d1026eb4f5b99f",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 15,
+        "slice_bytes": 34283,
+        "graph_nodes": 764,
+        "graph_edges": 2868,
+        "guard_nodes": 16,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2020-24855::@easy-team/easywebpack-cli",
+      "package": "@easy-team/easywebpack-cli",
+      "cve_id": "CVE-2020-24855",
+      "track": "expansion_20",
+      "pv": 0.851,
+      "pf": 0.2325,
+      "margin": 0.6185,
+      "pair_direction": true,
+      "sv": 0.9789,
+      "sf": 0.9781,
+      "single_v_detected": true,
+      "single_f_clean": false,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\_easy-team_easywebpack-cli_4.5.1\\package\\lib\\template.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\_easy-team_easywebpack-cli_4.5.2\\package\\lib\\template.js"
+      ],
+      "info_v": {
+        "slice_sha256": "703f6e1635737b3e",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 5,
+        "slice_bytes": 12593,
+        "graph_nodes": 230,
+        "graph_edges": 909,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "703f6e1635737b3e",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 5,
+        "slice_bytes": 12627,
+        "graph_nodes": 230,
+        "graph_edges": 909,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2020-26289::date-and-time",
+      "package": "date-and-time",
+      "cve_id": "CVE-2020-26289",
+      "track": "expansion_20",
+      "pv": 0.9586,
+      "pf": 0.082,
+      "margin": 0.8766,
+      "pair_direction": true,
+      "sv": 0.9241,
+      "sf": 0.2493,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\date-and-time_0.14.1\\package\\date-and-time.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\date-and-time_0.14.2\\package\\date-and-time.js"
+      ],
+      "info_v": {
+        "slice_sha256": "6743bb11692418a0",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 2,
+        "slice_bytes": 18969,
+        "graph_nodes": 439,
+        "graph_edges": 1969,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "6743bb11692418a0",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 2,
+        "slice_bytes": 18966,
+        "graph_nodes": 439,
+        "graph_edges": 1969,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2020-36651::web-node-server",
+      "package": "web-node-server",
+      "cve_id": "CVE-2020-36651",
+      "track": "expansion_20",
+      "pv": 0.9906,
+      "pf": 0.315,
+      "margin": 0.6756,
+      "pair_direction": true,
+      "sv": 0.9907,
+      "sf": 0.315,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\web-node-server_0.0.10\\package\\config.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\web-node-server_0.0.10\\package\\index.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\web-node-server_0.0.10\\package\\nodeserver.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\web-node-server_0.0.10\\package\\router.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\web-node-server_0.0.10\\package\\tool\\httpHeader.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\web-node-server_0.0.10\\package\\web-node-server.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\web-node-server_0.0.11\\package\\src\\config.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\web-node-server_0.0.11\\package\\src\\index.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\web-node-server_0.0.11\\package\\src\\nodeserver.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\web-node-server_0.0.11\\package\\src\\router.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\web-node-server_0.0.11\\package\\src\\tool\\httpHeader.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\web-node-server_0.0.11\\package\\web-node-server.js"
+      ],
+      "info_v": {
+        "slice_sha256": "726162f000bd3adae9e1d3b79b88e4c63a6f6f3c8b16d46891db04b3b91560ef",
+        "slice_method": "runtime_entry_import_closure",
+        "slice_files": 6,
+        "slice_bytes": 7092,
+        "graph_nodes": 224,
+        "graph_edges": 947,
+        "guard_nodes": 2,
+        "projection": "span",
+        "anchor_count": 6
+      },
+      "info_f": {
+        "slice_sha256": "8787e80ab6a71d55aac51fd68f1e4ea369b0d4a0e2cfc9e2e4f9b889416ef6a6",
+        "slice_method": "runtime_entry_import_closure",
+        "slice_files": 6,
+        "slice_bytes": 7330,
+        "graph_nodes": 224,
+        "graph_edges": 954,
+        "guard_nodes": 2,
+        "projection": "span",
+        "anchor_count": 6
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7640::pixl-class",
+      "package": "pixl-class",
+      "cve_id": "CVE-2020-7640",
+      "track": "expansion_20",
+      "pv": 0.9241,
+      "pf": 0.1324,
+      "margin": 0.7917,
+      "pair_direction": true,
+      "sv": 0.9487,
+      "sf": 0.6535,
+      "single_v_detected": true,
+      "single_f_clean": false,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\pixl-class_1.0.2\\package\\class.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\pixl-class_1.0.3\\package\\class.js"
+      ],
+      "info_v": {
+        "slice_sha256": "8dedbc60785791a1d229708788b46282b601f5ce9dd17d54107f81b29ae570b5",
+        "slice_method": "public_source_set",
+        "slice_files": 1,
+        "slice_bytes": 3394,
+        "graph_nodes": 71,
+        "graph_edges": 461,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "36b30a55e854cb1a7003732714d47335097914a577027704cae8d859f0f85c7b",
+        "slice_method": "public_source_set",
+        "slice_files": 1,
+        "slice_bytes": 3264,
+        "graph_nodes": 72,
+        "graph_edges": 459,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7642::lazysizes",
+      "package": "lazysizes",
+      "cve_id": "CVE-2020-7642",
+      "track": "expansion_20",
+      "pv": 0.9908,
+      "pf": 0.0911,
+      "margin": 0.8997,
+      "pair_direction": true,
+      "sv": 0.9908,
+      "sf": 0.0911,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [],
+      "anchored_files_f": [],
+      "info_v": {
+        "slice_sha256": "275ced681561c259084cac96123a33e73f8894f1298a6778fad7ff0548e2e9c8",
+        "slice_method": "public_source_set",
+        "slice_files": 25,
+        "slice_bytes": 141282,
+        "graph_nodes": 4306,
+        "graph_edges": 20906,
+        "guard_nodes": 33,
+        "projection": "owned_tokens",
+        "anchor_count": 0
+      },
+      "info_f": {
+        "slice_sha256": "c10a8cb69921bba5f0abccc49c6dab1e149f16aeac0bddc64b17f52c8ce99d04",
+        "slice_method": "public_source_set",
+        "slice_files": 25,
+        "slice_bytes": 143723,
+        "graph_nodes": 4358,
+        "graph_edges": 21235,
+        "guard_nodes": 34,
+        "projection": "owned_tokens",
+        "anchor_count": 0
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7645::chrome-launcher",
+      "package": "chrome-launcher",
+      "cve_id": "CVE-2020-7645",
+      "track": "expansion_20",
+      "pv": 0.9724,
+      "pf": 0.3396,
+      "margin": 0.6327,
+      "pair_direction": true,
+      "sv": 0.9904,
+      "sf": 0.5506,
+      "single_v_detected": true,
+      "single_f_clean": false,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\chrome-launcher_0.13.1\\package\\dist\\chrome-finder.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\chrome-launcher_0.13.2\\package\\dist\\chrome-finder.js"
+      ],
+      "info_v": {
+        "slice_sha256": "f903d15ebfc51d91",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 3,
+        "slice_bytes": 27687,
+        "graph_nodes": 243,
+        "graph_edges": 888,
+        "guard_nodes": 2,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "f903d15ebfc51d91",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 3,
+        "slice_bytes": 27971,
+        "graph_nodes": 245,
+        "graph_edges": 894,
+        "guard_nodes": 2,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7677::thenify",
+      "package": "thenify",
+      "cve_id": "CVE-2020-7677",
+      "track": "expansion_20",
+      "pv": 0.9241,
+      "pf": 0.0981,
+      "margin": 0.826,
+      "pair_direction": true,
+      "sv": 0.9241,
+      "sf": 0.0981,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\thenify_3.3.0\\package\\index.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\thenify_3.3.1\\package\\index.js"
+      ],
+      "info_v": {
+        "slice_sha256": "7095ec6c811a0de2ccf56e1ebb8639df058a9c092d156ed72f5fa5c16acf0b0d",
+        "slice_method": "public_source_set",
+        "slice_files": 1,
+        "slice_bytes": 2990,
+        "graph_nodes": 62,
+        "graph_edges": 271,
+        "guard_nodes": 0,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "a3fc6bcae73f16e117dca3354ef7c5eeeb6cf98dd117f58ecad94168fb7d2c04",
+        "slice_method": "public_source_set",
+        "slice_files": 1,
+        "slice_bytes": 2698,
+        "graph_nodes": 77,
+        "graph_edges": 347,
+        "guard_nodes": 1,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7693::sockjs",
+      "package": "sockjs",
+      "cve_id": "CVE-2020-7693",
+      "track": "expansion_20",
+      "pv": 0.9956,
+      "pf": 0.3209,
+      "margin": 0.6747,
+      "pair_direction": true,
+      "sv": 0.9901,
+      "sf": 0.3209,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\sockjs_0.3.19\\package\\lib\\webjs.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\sockjs_0.3.20\\package\\lib\\webjs.js"
+      ],
+      "info_v": {
+        "slice_sha256": "bbd7f766d7185f85",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 3,
+        "slice_bytes": 14032,
+        "graph_nodes": 536,
+        "graph_edges": 2262,
+        "guard_nodes": 2,
+        "projection": "span",
+        "anchor_count": 1
+      },
+      "info_f": {
+        "slice_sha256": "bbd7f766d7185f85",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 3,
+        "slice_bytes": 13981,
+        "graph_nodes": 532,
+        "graph_edges": 2244,
+        "guard_nodes": 2,
+        "projection": "span",
+        "anchor_count": 1
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7761::@absolunet/kafe",
+      "package": "@absolunet/kafe",
+      "cve_id": "CVE-2020-7761",
+      "track": "expansion_20",
+      "pv": 0.9241,
+      "pf": 0.1936,
+      "margin": 0.7305,
+      "pair_direction": true,
+      "sv": 0.942,
+      "sf": 0.3394,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\_absolunet_kafe_3.2.9\\package\\dist\\kafe.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\_absolunet_kafe_3.2.9\\package\\dist\\string-validate.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\_absolunet_kafe_3.2.10\\package\\dist\\kafe.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\_absolunet_kafe_3.2.10\\package\\dist\\string-validate.js"
+      ],
+      "info_v": {
+        "slice_sha256": "b55e069a7f4e16f0",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 3,
+        "slice_bytes": 10686,
+        "graph_nodes": 150,
+        "graph_edges": 591,
+        "guard_nodes": 4,
+        "projection": "span",
+        "anchor_count": 2
+      },
+      "info_f": {
+        "slice_sha256": "b55e069a7f4e16f0",
+        "slice_method": "anchor_dependency_closure",
+        "slice_files": 3,
+        "slice_bytes": 10878,
+        "graph_nodes": 150,
+        "graph_edges": 589,
+        "guard_nodes": 6,
+        "projection": "span",
+        "anchor_count": 2
+      }
+    },
+    {
+      "pair_id": "CVE-2020-7764::find-my-way",
+      "package": "find-my-way",
+      "cve_id": "CVE-2020-7764",
+      "track": "expansion_20",
+      "pv": 0.9346,
+      "pf": 0.1702,
+      "margin": 0.7644,
+      "pair_direction": true,
+      "sv": 0.9529,
+      "sf": 0.1702,
+      "single_v_detected": true,
+      "single_f_clean": true,
+      "anchored_files_v": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\find-my-way_2.2.4\\package\\index.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\vuln\\find-my-way_2.2.4\\package\\lib\\accept-version.js"
+      ],
+      "anchored_files_f": [
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\find-my-way_2.2.5\\package\\index.js",
+        "D:\\workspace\\blackboxanalyze\\artifacts\\pg580-train-pairs\\fixed\\find-my-way_2.2.5\\package\\lib\\accept-version.js"
+      ],
+      "info_v": {
+        "slice_sha256": "31a1318cee12d817b85d0cfe26ea0b50d99e2928152cde8569150bf73ee4a0ef",
+        "slice_method": "public_source_set",
+        "slice_files": 4,
+        "slice_bytes": 31069,
+        "graph_nodes": 782,
+        "graph_edges": 4593,
+        "guard_nodes": 16,
+        "projection": "span",
+        "anchor_count": 2
+      },
+      "info_f": {
+        "slice_sha256": "5cb436af92521d1df6e3c53d984d68fc69bc56a7819e29f7b65cc831fad19d80",
+        "slice_method": "public_source_set",
+        "slice_files": 4,
+        "slice_bytes": 31415,
+        "graph_nodes": 792,
+        "graph_edges": 4641,
+        "guard_nodes": 16,
+        "projection": "span",
+        "anchor_count": 2
+      }
+    }
+  ]
+}

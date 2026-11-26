@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CTF 靶场安全对抗 · SIFT</title>
+  <link rel="stylesheet" href="/ctf-lab/assets/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- 全局导航栏 -->
+    <nav class="global-nav">
+      <div class="nav-left">
+        <a href="/pen-test" class="nav-link">🛡️ 自动化渗透测试</a>
+        <a href="/ctf-lab" class="nav-link active">🎮 CTF 靶场对抗</a>
+        <a href="/sift" class="nav-link">📊 SIFT 科研台账</a>
+      </div>
+      <div class="nav-right">
+        <span class="engine-indicator" id="engine-indicator">
+          <i class="dot online"></i> <strong id="engine-name">AI 引擎: PG-395</strong>
+        </span>
+      </div>
+    </nav>
+
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">🎮</div>
+        <div>
+          <h1>CTF 靶场对抗与 WAF 突破</h1>
+          <p>XSS 注入 · SQL 注入 · 交易逻辑漏洞 — AI 因果推理自适应绕过 WAF</p>
+        </div>
+      </div>
+      <div class="status">
+        <span class="dot" id="api-status"></span>
+        <span id="status-text">服务连接中...</span>
+      </div>
+    </header>
+
+    <main>
+      <!-- 挑战列表 -->
+      <section class="challenge-grid" id="challenge-grid">
+        <!-- 动态渲染 -->
+      </section>
+
+      <!-- 挑战详情 -->
+      <section class="card challenge-detail" id="challenge-detail" style="display:none">
+        <div class="detail-header">
+          <div>
+            <h2 id="detail-title"></h2>
+            <p id="detail-desc"></p>
+          </div>
+          <div class="detail-actions">
+            <button class="secondary-btn" id="reset-btn">🔄 重置关卡</button>
+            <button class="secondary-btn" id="strategy-replay-btn">🧪 固定字典回放</button>
+            <button class="primary-btn ai-btn" id="ai-attack-btn">🤖 AI 智能攻防 (自适应因果)</button>
+          </div>
+        </div>
+
+        <div class="waf-info">
+          <h3>🛡️ 关卡防御 WAF 过滤规则</h3>
+          <ul id="waf-rules"></ul>
+          <p class="hint" id="waf-hint"></p>
+        </div>
+
+        <div class="payload-input">
+          <h3>💉 玩家手动提交 Payload 测试</h3>
+          <div class="input-row">
+            <input
+              type="text"
+              id="payload-input"
+              placeholder="输入 payload 尝试绕过 WAF..."
+            />
+            <button class="primary-btn" id="submit-btn">手动测试</button>
+          </div>
+        </div>
+
+        <!-- 结果与 AI 推理流展示 -->
+        <div class="result-area" id="result-area" style="display:none">
+          <!-- 动态渲染 -->
+        </div>
+
+        <!-- 历史尝试 -->
+        <div class="history-area">
+          <h3>📜 关卡攻防历史记录</h3>
+          <div id="history-list"></div>
+        </div>
+      </section>
+
+      <!-- 加载状态 -->
+      <div class="loading" id="loading" style="display:none">
+        <div class="spinner"></div>
+        <p id="loading-text">AI 正在进行多轮因果反思与 WAF 绕过攻防...</p>
+      </div>
+    </main>
+  </div>
+
+  <script src="/ctf-lab/assets/app.js"></script>
+</body>
+</html>

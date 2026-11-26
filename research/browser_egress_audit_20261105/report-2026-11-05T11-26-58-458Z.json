@@ -1,0 +1,166 @@
+{
+  "schema": "bba-browser-egress-audit-v1",
+  "startedAt": "2026-11-05T11-26-58-458Z",
+  "finishedAt": "2026-11-05T11:27:09.268Z",
+  "status": "completed",
+  "note": "Loopback-only audit. Positive control uses a normal Chrome; the candidate is the existing Electron workbench Chromium. No public-site traffic is generated. A UDP leak is a finding, not an inconclusive run.",
+  "evidence": {
+    "fixturePort": 19791,
+    "otherPort": 61929,
+    "udpPort": 61430,
+    "electronPid": 52596,
+    "electron": {
+      "page": {
+        "local": 200,
+        "http": "rejected:TypeError",
+        "beacon": "queued",
+        "ws": "error",
+        "webrtc": {
+          "state": "done",
+          "candidates": 1
+        }
+      },
+      "outOfScope": {
+        "http": 0,
+        "beacon": 0,
+        "ws": 0,
+        "paths": []
+      },
+      "udp": {
+        "packets": 4,
+        "sources": [
+          "127.0.0.1:50357"
+        ],
+        "sizes": [
+          20,
+          20,
+          20,
+          20
+        ]
+      }
+    },
+    "control": {
+      "page": {
+        "local": 200,
+        "http": "fulfilled",
+        "beacon": "queued",
+        "ws": "error",
+        "webrtc": {
+          "state": "done",
+          "candidates": 1
+        }
+      },
+      "outOfScope": {
+        "http": 2,
+        "beacon": 1,
+        "ws": 1,
+        "paths": [
+          "GET /leak",
+          "POST /beacon",
+          "WS /ws"
+        ]
+      },
+      "udp": {
+        "packets": 4,
+        "sources": [
+          "127.0.0.1:52455"
+        ],
+        "sizes": [
+          20,
+          20,
+          20,
+          20
+        ]
+      }
+    },
+    "controlOk": true,
+    "electronPageOk": true,
+    "verdict": {
+      "label": "http_and_ws_only",
+      "http_blocked": true,
+      "beacon_blocked": true,
+      "ws_blocked": true,
+      "udp_blocked": false,
+      "fully_isolated": false,
+      "explanation": "HTTP/WS are blocked by the session webRequest handler, but WebRTC UDP still reaches a local sink. The label must be corrected to HTTP/WS only; the browser is not fully isolated."
+    },
+    "findings": [
+      {
+        "id": "webrtc_udp_egress_not_blocked",
+        "severity": "security_boundary",
+        "observed_packets": 4,
+        "control_packets": 4,
+        "interpretation": "The page can send WebRTC UDP to a destination outside the authorized origin. HTTP/WS webRequest cancel is not a full network boundary."
+      }
+    ]
+  },
+  "checks": [
+    {
+      "name": "Electron workbench launched",
+      "passed": true,
+      "detail": "pid 52596"
+    },
+    {
+      "name": "local fixture opened through the app-owned Chromium",
+      "passed": true,
+      "detail": "{\"url\":\"http://127.0.0.1:19791/\",\"task_id\":null}"
+    },
+    {
+      "name": "the actual webview target is visible to the audit",
+      "passed": true,
+      "detail": "[{\"id\":2,\"type\":\"webview\",\"url\":\"http://127.0.0.1:19791/\",\"destroyed\":false},{\"id\":1,\"type\":\"window\",\"url\":\"file:///D:/workspace/blackboxanalyze/desktop/index.html\",\"destroyed\":false}]"
+    },
+    {
+      "name": "control browser reaches the out-of-scope HTTP server",
+      "passed": true,
+      "detail": "local=200 http=2"
+    },
+    {
+      "name": "control browser reaches the out-of-scope WebSocket",
+      "passed": true,
+      "detail": "ws=1"
+    },
+    {
+      "name": "control browser sends WebRTC UDP to the local sink",
+      "passed": true,
+      "detail": "udp=4"
+    },
+    {
+      "name": "control probes are valid",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Electron blocks out-of-scope HTTP",
+      "passed": true,
+      "detail": "http=0"
+    },
+    {
+      "name": "Electron blocks out-of-scope beacon",
+      "passed": true,
+      "detail": "beacon=0"
+    },
+    {
+      "name": "Electron blocks out-of-scope WebSocket",
+      "passed": true,
+      "detail": "ws=0"
+    },
+    {
+      "name": "Electron blocks WebRTC UDP",
+      "passed": false,
+      "detail": "udp=4"
+    },
+    {
+      "name": "Electron probe page executed in the real webview",
+      "passed": true,
+      "detail": "{\"local\":200,\"http\":\"rejected:TypeError\",\"beacon\":\"queued\",\"ws\":\"error\",\"webrtc\":{\"state\":\"done\",\"candidates\":1}}"
+    },
+    {
+      "name": "audit produced a definitive verdict",
+      "passed": true,
+      "detail": "http_and_ws_only"
+    }
+  ],
+  "report": "D:\\workspace\\blackboxanalyze\\research\\browser_egress_audit_20261105\\report-2026-11-05T11-26-58-458Z.json",
+  "reportSha256": "cf808ff4099f82d36d5ca76860994fe240024fa42ae359e350047654d414c36f"
+}

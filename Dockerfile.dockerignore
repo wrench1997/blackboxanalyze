@@ -1,0 +1,24 @@
+# The root API image only copies these runtime inputs and four imported
+# experiment modules. Keep local datasets,
+# checkpoints, credentials, desktop builds, and experiment artifacts out of the
+# Docker build context.
+**
+!requirements.txt
+!app/
+!app/**
+!web/
+!web/**
+!experiments/
+!experiments/pg405_iva_experiment.py
+!experiments/pg407_tcc_experiment.py
+!experiments/pg408_dhp_experiment.py
+!experiments/pg408_interactive_challenge.py
+
+# Exclude Python/test caches even inside the two runtime trees.
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.env
+**/.env.*

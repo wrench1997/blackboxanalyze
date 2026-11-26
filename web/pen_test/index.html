@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>多智能体协同自动化漏洞挖掘平台 · AI 自动化黑盒渗透测试平台</title>
+  <link rel="stylesheet" href="/assets/pen_test/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- 全局导航栏 -->
+    <nav class="global-nav">
+      <div class="nav-left">
+        <a href="/pen-test" class="nav-link active">🛡️ 自动化渗透测试</a>
+        <a href="/ctf-lab" class="nav-link">🎮 CTF 靶场对抗</a>
+        <a href="/cpg-analyze" class="nav-link">🧬 CPG 代码属性图</a>
+        <a href="/sift" class="nav-link">📊 SIFT 科研台账</a>
+      </div>
+      <div class="nav-right">
+        <span class="engine-indicator" id="engine-indicator">
+          <i class="dot online"></i>
+          <strong id="engine-name">AI 引擎: 四级智能体 + DeepSeek-V4-Flash</strong>
+        </span>
+      </div>
+    </nav>
+
+    <!-- 顶部横幅 -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">🛡️</div>
+        <div>
+          <h1>多智能体协同自动化漏洞挖掘平台 <span class="sub-tag">AI 自动化黑盒渗透测试平台</span></h1>
+          <p>L1-L3 分层降噪筛选 → 白盒 CPG 静态逻辑推理 → DeepSeek ReAct 动态探测验证 → 多步利用链与经验迭代飞轮</p>
+        </div>
+      </div>
+      <div class="status">
+        <span class="dot" id="api-status"></span>
+        <span id="status-text">服务连接中...</span>
+      </div>
+    </header>
+
+    <main>
+      <!-- STEP 1: 目标 URL + 白盒源码 + 浏览器插件双会话凭证输入区 -->
+      <section class="card target-card">
+        <div class="card-header">
+          <h2>① 测试目标与多模态上下文输入 (Target &amp; White-Box / Session Input)</h2>
+          <div class="header-actions">
+            <button id="start-demo-btn" class="secondary-btn" type="button">
+              ⚡ 一键启动内置 9 漏洞 WAF 靶场并载入源码
+            </button>
+          </div>
+        </div>
+
+        <div class="target-input-row">
+          <input
+            type="url"
+            id="target-url"
+            placeholder="http://127.0.0.1:8080"
+            value="http://127.0.0.1:8080"
+          />
+          <button id="scan-btn" class="primary-btn" type="button">🔍 扫描目标 &amp; 静态降噪</button>
+        </div>
+
+        <!-- 四级智能体协同模式配置面板 -->
+        <div class="agent-config-grid">
+          <div class="config-box">
+            <div class="config-title">
+              <span>🧬 白盒源码输入（L1-L3 降噪 + CPG Guard 缺陷诊断）</span>
+              <button id="clear-src-btn" class="mini-btn" type="button">清空源码</button>
+            </div>
+            <textarea
+              id="source-code-input"
+              rows="5"
+              placeholder="可选：粘贴目标端 JS/TS/Python 源码，或点击右上角『一键启动内置 9 漏洞 WAF 靶场』自动载入源码以启用白盒 CPG Zero-Shot 绕过..."
+            ></textarea>
+          </div>
+
+          <div class="config-box">
+            <div class="config-title">
+              <span>🔑 浏览器插件双会话透传 &amp; ReAct 协同参数</span>
+              <span class="mini-pill">支持跨步 IDOR / CSRF / Stored XSS</span>
+            </div>
+            <div class="param-form-grid">
+              <label>
+                <span>最大 ReAct 反思轮数 (1-5)</span>
+                <select id="max-react-turns">
+                  <option value="1">1 轮（单步快速探测）</option>
+                  <option value="2">2 轮（轻量 WAF 反思）</option>
+                  <option value="3" selected>3 轮（推荐：DeepSeek 闭环绕过）</option>
+                  <option value="5">5 轮（深度自适应变异）</option>
+                </select>
+              </label>
+              <label>
+                <span>多步利用链编排</span>
+                <select id="enable-chains">
+                  <option value="true" selected>开启（Stored XSS + CSRF + 双会话 IDOR）</option>
+                  <option value="false">仅单步探测</option>
+                </select>
+              </label>
+              <label>
+                <span>Session A (资源所有者)</span>
+                <input type="text" id="session-a-user" value="alice" />
+              </label>
+              <label>
+                <span>Session B (低权限测试会话)</span>
+                <input type="text" id="session-b-user" value="bob" />
+              </label>
+              <label>
+                <span>所有者私有对象 ID</span>
+                <input type="text" id="owner-object-id" value="1001" />
+              </label>
+              <label>
+                <span>对比传统单步黑盒基线</span>
+                <select id="compare-blackbox">
+                  <option value="true" selected>开启 Mode 1 vs Mode 2 同屏对比</option>
+                  <option value="false">仅运行多智能体模式</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="target-hints">
+          <span>🔒 范围约束：仅限授权 localhost / 127.0.0.1 目标</span>
+          <span>🤖 四级协同：分层筛选 Agent → 静态 CPG Agent → ReAct 探测 Agent → 经验学习 Agent</span>
+          <span>🛡️ 零误报保障：Control / Candidate / Matched-Negative 三元组差分验证</span>
+        </div>
+      </section>
+
+      <!-- STEP 2: 扫描发现的受测面 + 白盒 CPG Guard 缺陷诊断 + 多步利用链编排 -->
+      <section class="card scan-card" id="scan-card" style="display:none">
+        <div class="card-header">
+          <h2>② 受测攻击面与白盒 CPG 静态诊断结果</h2>
+          <span class="badge" id="route-count">0 条路由</span>
+        </div>
+        <div class="scan-stats">
+          <div class="stat"><span>GET 路由</span><strong id="get-count">0</strong></div>
+          <div class="stat"><span>POST 表单</span><strong id="post-count">0</strong></div>
+          <div class="stat"><span>可测试参数</span><strong id="param-count">0</strong></div>
+          <div class="stat"><span>白盒 Guard 缺陷</span><strong id="wb-weakness-count">0</strong></div>
+          <div class="stat"><span>编排多步利用链</span><strong id="chain-plan-count">0</strong></div>
+        </div>
+
+        <!-- 白盒 CPG Guard 缺陷列表 -->
+        <div id="whitebox-panel" class="whitebox-panel" style="display:none">
+          <h3 class="section-subtitle">🧬 白盒 CPG 识别的过滤守卫缺陷 (Zero-Shot Guard Weakness Diagnosis)</h3>
+          <div id="whitebox-list" class="whitebox-list"></div>
+        </div>
+
+        <!-- 自动编排的多步利用链预览 -->
+        <div id="chain-plan-panel" class="whitebox-panel" style="display:none">
+          <h3 class="section-subtitle">⛓️ 自动编排的多步漏洞利用链 (Multi-Step Exploit Chains)</h3>
+          <div id="chain-plan-list" class="whitebox-list"></div>
+        </div>
+
+        <h3 class="section-subtitle">🌐 爬虫发现的带参路由列表</h3>
+        <div class="route-list" id="route-list"></div>
+      </section>
+
+      <!-- STEP 3: AI 认知推断 & 启动按钮 -->
+      <section class="card analysis-card" id="analysis-card" style="display:none">
+        <div class="card-header">
+          <h2>③ 多智能体协同探测计划 (Agent Execution Plan)</h2>
+          <button id="analyze-btn" class="primary-btn" type="button">🚀 执行多智能体协同渗透测试</button>
+        </div>
+        <div class="analysis-steps" id="analysis-steps"></div>
+        <div class="vuln-analysis" id="vuln-analysis"></div>
+      </section>
+
+      <!-- STEP 4: 实时量化指标、Mode 1 vs Mode 2 对比、多步链轨迹与报告导出 -->
+      <section class="card result-card" id="result-card" style="display:none">
+        <div class="card-header">
+          <div>
+            <h2>④ 渗透测试战报、多步链证据与量化指标看板</h2>
+            <p class="muted-sub" id="report-hash-bar"></p>
+          </div>
+          <div class="header-actions">
+            <span class="badge danger" id="vuln-count">0 个漏洞</span>
+            <button id="export-json-btn" class="secondary-btn" type="button">📥 导出 JSON 报告</button>
+            <button id="export-html-btn" class="primary-btn" type="button">📄 导出 HTML 报告</button>
+          </div>
+        </div>
+
+        <!-- 汇总指标网格 -->
+        <div class="result-summary" id="result-summary"></div>
+
+        <!-- Mode 1 (传统黑盒) vs Mode 2 (多智能体协同) 同屏对比 + 漏洞版 vs 修复版 Δ 风险分 -->
+        <div id="comparison-panel" class="comparison-panel" style="display:none"></div>
+
+        <!-- 多步链式漏洞利用时间轴 -->
+        <div id="chain-results-section" style="display:none">
+          <h3 class="section-subtitle">⛓️ 多步链式漏洞利用执行轨迹 (Multi-Step Exploit Chain Timeline)</h3>
+          <div id="chain-results-list" class="findings-list"></div>
+        </div>
+
+        <h3 class="section-subtitle">🎯 确凿漏洞发现与逐轮 ReAct 思维链 (Confirmed Findings &amp; ReAct Trace)</h3>
+        <div class="findings-list" id="findings-list"></div>
+
+        <h3 class="section-subtitle">🔬 完整探测轨迹与 AI 决策流 (All Probe Decisions)</h3>
+        <div class="probe-results" id="probe-results"></div>
+      </section>
+
+      <!-- 加载状态 -->
+      <div class="loading" id="loading" style="display:none">
+        <div class="spinner"></div>
+        <p id="loading-text">正在扫描目标...</p>
+      </div>
+    </main>
+  </div>
+
+  <script src="/assets/pen_test/app.js"></script>
+</body>
+</html>

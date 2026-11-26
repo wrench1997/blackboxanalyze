@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>推理工作台 PG-581-INFER · 盲测全细节</title>
+<link rel="stylesheet" href="/assets/styles.css">
+<style>
+.infer-wrap{max-width:1280px;margin:0 auto;padding:18px 16px 60px}
+.infer-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}
+.infer-card{border:1px solid #2a3a55;border-radius:10px;padding:10px 12px;background:#0e1626}
+.infer-card b{font-size:20px;display:block}
+.infer-card span{font-size:12px;opacity:.75}
+.infer-tabs{display:flex;gap:8px;margin:14px 0}
+.infer-tabs button{padding:8px 16px;border-radius:8px;border:1px solid #2a3a55;background:#0e1626;color:#dbe7ff;cursor:pointer}
+.infer-tabs button.active{background:#1d4ed8;border-color:#1d4ed8}
+.infer-table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+.infer-table th,.infer-table td{border-bottom:1px solid #1e2c47;padding:6px 8px;text-align:left;vertical-align:top}
+.infer-table th{cursor:pointer;user-select:none;white-space:nowrap}
+.infer-table tr.row:hover td{background:#14213a;cursor:pointer}
+.infer-table tr.sel td{background:#1a2c52}
+.badge{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11px;border:1px solid #2a3a55}
+.badge.ok{border-color:#16a34a;color:#4ade80}
+.badge.bad{border-color:#dc2626;color:#f87171}
+.badge.warn{border-color:#d97706;color:#fbbf24}
+.badge.dim{opacity:.6}
+.infer-detail{margin-top:16px;border:1px solid #2a3a55;border-radius:12px;padding:14px;background:#0b1322}
+.codebox{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;background:#060b16;border:1px solid #22314f;border-radius:8px;padding:8px 0;overflow-x:auto;margin-top:8px}
+.codebox .ln{display:flex;white-space:pre;padding:0 10px}
+.codebox .ln .no{width:44px;flex:none;opacity:.45;text-align:right;margin-right:12px}
+.codebox .ln.truth{background:rgba(220,38,38,.22)}
+.codebox .ln.top1{background:rgba(29,78,216,.30)}
+.codebox .ln.topk{background:rgba(29,78,216,.14)}
+.codebox .ln.center{outline:1px solid #3b82f6}
+.topitem{display:flex;gap:8px;align-items:baseline;padding:5px 8px;border-bottom:1px solid #16233c;font-size:13px;cursor:pointer}
+.topitem:hover{background:#14213a}
+.topitem .rank{width:34px;flex:none;opacity:.7}
+.topitem .score{margin-left:auto;font-variant-numeric:tabular-nums;opacity:.85}
+.seedbacks{font-size:11px;opacity:.65}
+.vbtns button{margin:2px 4px 2px 0;padding:4px 12px;border-radius:6px;border:1px solid #2a3a55;background:#0e1626;color:#dbe7ff;cursor:pointer;font-size:12px}
+.vbtns button:hover{border-color:#3b82f6}
+.evidence{font-size:12px;opacity:.8;margin-top:10px;word-break:break-all}
+.evidence code{font-size:11px}
+.infer-grid{display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:14px}
+@media(max-width:900px){.infer-grid{grid-template-columns:1fr}}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.toolbar{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+.toolbar select,.toolbar input{background:#0e1626;color:#dbe7ff;border:1px solid #2a3a55;border-radius:6px;padding:5px 8px}
+</style>
+</head>
+<body>
+<div class="infer-wrap">
+  <h2>推理工作台 <span class="mono">PG-581-INFER</span> <a href="/cpg-analyze" style="font-size:13px;color:#60a5fa;margin-left:12px">打开 AST / CFG / DFG / CPG 诊断</a></h2>
+  <section style="background:#f4f9ff;color:#153b65;border:2px solid #438bdb;border-radius:12px;padding:18px;font-size:18px" aria-label="逻辑检测修复进展">
+    <strong>逻辑检测主线 · PG-584</strong>
+    <p id="logic-repair-status" role="status">正在读取实验记录…</p>
+    <div id="logic-repair-architecture" style="line-height:1.8"></div>
+    <p id="logic-repair-checks"></p>
+    <button id="logic-repair-refresh" type="button">刷新实际结果</button>
+  </section>
+  <div id="lineage" class="mono" style="font-size:12px;opacity:.8"></div>
+  <div id="cards" class="infer-cards"></div>
+  <div class="infer-tabs" id="lanetabs">
+    <button data-lane="d2" class="active">D2 行级 (PG-544)</button>
+    <button data-lane="ccmr">CCMR 记忆 (PG-545)</button>
+    <button data-lane="nm">新模型NM (PG-581)</button>
+    <button data-lane="hrl">级联HRL (PG-583)</button>
+    <button data-lane="mine">挖矿对 (PG-580)</button>
+  </div>
+  <div class="toolbar">
+    <label>状态 <select id="statusfilter"><option value="">全部</option></select></label>
+    <label>搜索 <input id="search" placeholder="cve / 包名" size="22"></label>
+    <span id="count" class="mono" style="font-size:12px;opacity:.7"></span>
+  </div>
+  <div class="infer-grid">
+    <div>
+      <table class="infer-table"><thead><tr id="thead"></tr></thead><tbody id="tbody"></tbody></table>
+    </div>
+    <div id="detail" class="infer-detail"><p style="opacity:.6">点击左侧目标查看 Top-K、源码、真值与检查点证据；可逐条给出研究员裁决。</p></div>
+  </div>
+  <h3 style="margin-top:22px">盲测证据链</h3>
+  <div id="evidence" class="evidence"></div>
+  <h3 style="margin-top:22px">研究员裁决记录 <span class="mono" id="vcount" style="font-size:12px"></span></h3>
+  <div id="verdicts" class="mono" style="font-size:12px"></div>
+</div>
+<script src="/assets/infer.js"></script>
+</body>
+</html>

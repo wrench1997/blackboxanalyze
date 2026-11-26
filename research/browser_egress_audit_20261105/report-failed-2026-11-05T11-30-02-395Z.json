@@ -1,0 +1,42 @@
+{
+  "schema": "bba-browser-egress-audit-v1",
+  "status": "failed",
+  "error": "electronApplication.evaluate: Error:  (-3) loading 'http://127.0.0.1:19791/'\n    at rejectAndCleanup (node:electron/js2c/browser_init:1:96591)\n    at WebContents.finishListener (node:electron/js2c/browser_init:1:96753)\n    at WebContents.emit (node:events:526:24)",
+  "evidence": {
+    "mode": "baseline",
+    "fixturePort": 19791,
+    "otherPort": 54198,
+    "udpPort": 55035,
+    "electronPid": 35344,
+    "webrtcSwitchObserved": {
+      "has": false,
+      "value": ""
+    },
+    "versions": {
+      "electron": "44.7.2",
+      "chrome": "152.0.7977.149"
+    }
+  },
+  "checks": [
+    {
+      "name": "Electron workbench launched",
+      "passed": true,
+      "detail": "pid 35344"
+    },
+    {
+      "name": "local fixture opened through the app-owned Chromium",
+      "passed": true,
+      "detail": "{\"url\":\"http://127.0.0.1:19791/\",\"task_id\":null}"
+    },
+    {
+      "name": "the actual webview target is visible to the audit",
+      "passed": true,
+      "detail": "[{\"id\":2,\"type\":\"webview\",\"url\":\"http://127.0.0.1:19791/\",\"destroyed\":false},{\"id\":1,\"type\":\"window\",\"url\":\"file:///D:/workspace/blackboxanalyze/desktop/index.html\",\"destroyed\":false}]"
+    },
+    {
+      "name": "audit completed",
+      "passed": false,
+      "detail": "electronApplication.evaluate: Error:  (-3) loading 'http://127.0.0.1:19791/'\n    at rejectAndCleanup (node:electron/js2c/browser_init:1:96591)\n    at WebContents.finishListener (node:electron/js2c/browser_init:1:96753)\n    at WebContents.emit (node:events:526:24)"
+    }
+  ]
+}

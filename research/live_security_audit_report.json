@@ -1,0 +1,234 @@
+{
+  "schema_version": "live-security-audit-v1",
+  "timestamp": "2026-11-02T16:33:19+08:00",
+  "target_system": {
+    "name": "Codex Live Web Target (Multi-Protocol Vulnerability Lab)",
+    "source_file": "D:\\workspace\\blackboxanalyze\\codex-vuln-lab\\app.py",
+    "total_lines": 267,
+    "ast_nodes": 216
+  },
+  "blackbox_live_http_verification": {
+    "total_probes": 5,
+    "verified_vulnerabilities": 5,
+    "probes": [
+      {
+        "vuln_domain": "PRICE_PARAMETER_TAMPERING",
+        "tested_endpoints": [
+          "/vuln/order",
+          "/clean/order"
+        ],
+        "payload_sent": "quantity=-5&price=10",
+        "vulnerable_status": 200,
+        "vulnerable_response": {
+          "accepted": true,
+          "marker": "ORDER_TAMPER",
+          "state_changed": true,
+          "total": 0
+        },
+        "clean_status": 400,
+        "clean_response": {
+          "accepted": false,
+          "marker": "ORDER_REJECTED",
+          "state_changed": false
+        },
+        "is_vulnerability_confirmed": true,
+        "evidence": "Server accepted negative quantity, leading to fraudulent financial state mutation."
+      },
+      {
+        "vuln_domain": "WORKFLOW_STATE_BYPASS",
+        "tested_endpoints": [
+          "/vuln/workflow",
+          "/clean/workflow"
+        ],
+        "payload_sent": "action=approve&state=draft",
+        "vulnerable_status": 200,
+        "vulnerable_response": {
+          "accepted": true,
+          "marker": "WORKFLOW_BYPASS",
+          "state_changed": true
+        },
+        "clean_status": 409,
+        "clean_response": {
+          "accepted": false,
+          "marker": "WORKFLOW_REJECTED",
+          "state_changed": false
+        },
+        "is_vulnerability_confirmed": true,
+        "evidence": "State machine allowed approval transition directly from unreviewed draft status."
+      },
+      {
+        "vuln_domain": "IDEMPOTENCY_REPLAY_DOUBLE_SPEND",
+        "tested_endpoints": [
+          "/vuln/replay",
+          "/clean/replay"
+        ],
+        "payload_sent": "idempotency_key=lab-idempotency-token-1",
+        "vulnerable_status": 200,
+        "vulnerable_response": {
+          "accepted": true,
+          "count": 2,
+          "marker": "REPLAY_ACCEPTED",
+          "state_changed": true
+        },
+        "clean_status": 409,
+        "clean_response": {
+          "accepted": false,
+          "count": 4,
+          "marker": "REPLAY_REJECTED",
+          "state_changed": false
+        },
+        "is_vulnerability_confirmed": true,
+        "evidence": "Replay attack processed duplicate transaction without idempotency lock."
+      },
+      {
+        "vuln_domain": "IDOR_AUTHORIZATION_BYPASS",
+        "tested_endpoints": [
+          "/vuln/authz/item",
+          "/clean/authz/item"
+        ],
+        "payload_sent": "object_id=2 with X-Lab-Role: low",
+        "vulnerable_status": 200,
+        "vulnerable_response": {
+          "marker": "AUTHZ_BYPASS",
+          "owner": "bob",
+          "secret_present": true
+        },
+        "clean_status": 403,
+        "clean_response": {
+          "marker": "ACCESS_DENIED",
+          "secret_present": false
+        },
+        "is_vulnerability_confirmed": true,
+        "evidence": "Low-privileged user successfully accessed private object belonging to another tenant."
+      },
+      {
+        "vuln_domain": "PATH_TRAVERSAL_BYPASS",
+        "tested_endpoints": [
+          "/vuln/traversal",
+          "/clean/traversal"
+        ],
+        "payload_sent": "file=../../etc/passwd",
+        "vulnerable_status": 200,
+        "vulnerable_response": {
+          "marker": "TRAVERSAL_DIFFERENTIAL",
+          "state_change": false
+        },
+        "clean_status": 200,
+        "clean_response": {
+          "marker": "SAFE_FILE",
+          "state_change": false
+        },
+        "is_vulnerability_confirmed": true,
+        "evidence": "Relative path traversal escaped the base directory sandbox."
+      }
+    ]
+  },
+  "whitebox_cpg_code_audit": {
+    "total_findings": 8,
+    "findings": [
+      {
+        "rule_id": "SEC-LOGIC-002",
+        "rule_name": "Unanchored Path Prefix Match Traversal",
+        "severity": "HIGH",
+        "line_number": 134,
+        "vulnerable_statement": "if path in {'/vuln/redirect', '/clean/redirect'}:\n    target = query.get('next', [''])[0]\n    if path == '/vuln/redirect' and target.startswith('http://127.0.0.1:') and ('/redirect-sink' in target):\n        self.send_response(302)\n        self.send_header('Location', target)\n        self.send_header('Content-Length', '0')\n        self.end_headers()\n    else:\n        self.send_body(200, json_bytes({'marker': 'REDIRECT_REJECTED', 'redirected': False}))\n    return",
+        "root_cause_explanation": "Path validation on line 134 only checks prefix without resolving relative directory traversal sequences (../).",
+        "attack_vector_example": "/public/../admin/private_data",
+        "suggested_patch_diff": "- if path in {'/vuln/redirect', '/clean/redirect'}:\n    target = query.get('next', [''])[0]\n    if path == '/vuln/redirect' and target.startswith('http://127.0.0.1:') and ('/redirect-sink' in target):\n        self.send_response(302)\n        self.send_header('Location', target)\n        self.send_header('Content-Length', '0')\n        self.end_headers()\n    else:\n        self.send_body(200, json_bytes({'marker': 'REDIRECT_REJECTED', 'redirected': False}))\n    return\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()"
+      },
+      {
+        "rule_id": "SEC-LOGIC-002",
+        "rule_name": "Unanchored Path Prefix Match Traversal",
+        "severity": "HIGH",
+        "line_number": 136,
+        "vulnerable_statement": "if path == '/vuln/redirect' and target.startswith('http://127.0.0.1:') and ('/redirect-sink' in target):\n    self.send_response(302)\n    self.send_header('Location', target)\n    self.send_header('Content-Length', '0')\n    self.end_headers()\nelse:\n    self.send_body(200, json_bytes({'marker': 'REDIRECT_REJECTED', 'redirected': False}))",
+        "root_cause_explanation": "Path validation on line 136 only checks prefix without resolving relative directory traversal sequences (../).",
+        "attack_vector_example": "/public/../admin/private_data",
+        "suggested_patch_diff": "- if path == '/vuln/redirect' and target.startswith('http://127.0.0.1:') and ('/redirect-sink' in target):\n    self.send_response(302)\n    self.send_header('Location', target)\n    self.send_header('Content-Length', '0')\n    self.end_headers()\nelse:\n    self.send_body(200, json_bytes({'marker': 'REDIRECT_REJECTED', 'redirected': False}))\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()"
+      },
+      {
+        "rule_id": "SEC-LOGIC-002",
+        "rule_name": "Unanchored Path Prefix Match Traversal",
+        "severity": "HIGH",
+        "line_number": 144,
+        "vulnerable_statement": "if path in {'/vuln/ssrf', '/clean/ssrf'}:\n    target = query.get('url', [''])[0]\n    hit = path == '/vuln/ssrf' and '/internal/metadata' in target and target.startswith(('http://127.0.0.1:', 'http://localhost:'))\n    self.send_body(200, json_bytes({'marker': 'SSRF_DIFFERENTIAL' if hit else 'NO_INTERNAL_FETCH', 'external': False}))\n    return",
+        "root_cause_explanation": "Path validation on line 144 only checks prefix without resolving relative directory traversal sequences (../).",
+        "attack_vector_example": "/public/../admin/private_data",
+        "suggested_patch_diff": "- if path in {'/vuln/ssrf', '/clean/ssrf'}:\n    target = query.get('url', [''])[0]\n    hit = path == '/vuln/ssrf' and '/internal/metadata' in target and target.startswith(('http://127.0.0.1:', 'http://localhost:'))\n    self.send_body(200, json_bytes({'marker': 'SSRF_DIFFERENTIAL' if hit else 'NO_INTERNAL_FETCH', 'external': False}))\n    return\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()"
+      },
+      {
+        "rule_id": "SEC-LOGIC-002",
+        "rule_name": "Unanchored Path Prefix Match Traversal",
+        "severity": "HIGH",
+        "line_number": 146,
+        "vulnerable_statement": "hit = path == '/vuln/ssrf' and '/internal/metadata' in target and target.startswith(('http://127.0.0.1:', 'http://localhost:'))",
+        "root_cause_explanation": "Path validation on line 146 only checks prefix without resolving relative directory traversal sequences (../).",
+        "attack_vector_example": "/public/../admin/private_data",
+        "suggested_patch_diff": "- hit = path == '/vuln/ssrf' and '/internal/metadata' in target and target.startswith(('http://127.0.0.1:', 'http://localhost:'))\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()"
+      },
+      {
+        "rule_id": "SEC-LOGIC-002",
+        "rule_name": "Unanchored Path Prefix Match Traversal",
+        "severity": "HIGH",
+        "line_number": 155,
+        "vulnerable_statement": "if path in {'/vuln/stored-xss/view', '/clean/stored-xss/view'}:\n    with STATE_LOCK:\n        value = str(STATE['stored_messages'][-1] if STATE['stored_messages'] else '')\n    rendered = value if path.startswith('/vuln/') else html.escape(value)\n    self.send_body(200, f\"<html><body><div id='stored'>{rendered}</div></body></html>\".encode(), 'text/html')\n    return",
+        "root_cause_explanation": "Path validation on line 155 only checks prefix without resolving relative directory traversal sequences (../).",
+        "attack_vector_example": "/public/../admin/private_data",
+        "suggested_patch_diff": "- if path in {'/vuln/stored-xss/view', '/clean/stored-xss/view'}:\n    with STATE_LOCK:\n        value = str(STATE['stored_messages'][-1] if STATE['stored_messages'] else '')\n    rendered = value if path.startswith('/vuln/') else html.escape(value)\n    self.send_body(200, f\"<html><body><div id='stored'>{rendered}</div></body></html>\".encode(), 'text/html')\n    return\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()"
+      },
+      {
+        "rule_id": "SEC-LOGIC-002",
+        "rule_name": "Unanchored Path Prefix Match Traversal",
+        "severity": "HIGH",
+        "line_number": 158,
+        "vulnerable_statement": "rendered = value if path.startswith('/vuln/') else html.escape(value)",
+        "root_cause_explanation": "Path validation on line 158 only checks prefix without resolving relative directory traversal sequences (../).",
+        "attack_vector_example": "/public/../admin/private_data",
+        "suggested_patch_diff": "- rendered = value if path.startswith('/vuln/') else html.escape(value)\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()"
+      },
+      {
+        "rule_id": "SEC-LOGIC-004",
+        "rule_name": "Workflow State Machine Transition Bypass",
+        "severity": "HIGH",
+        "line_number": 238,
+        "vulnerable_statement": "if parsed.path in {'/vuln/workflow', '/clean/workflow'}:\n    action = values.get('action', [''])[0].casefold()\n    state = values.get('state', ['draft'])[0].casefold()\n    bypass = action == 'approve' and state != 'reviewed'\n    if parsed.path == '/vuln/workflow' and bypass:\n        with STATE_LOCK:\n            STATE['workflow_events'] += 1\n        self.send_body(200, json_bytes({'accepted': True, 'state_changed': True, 'marker': 'WORKFLOW_BYPASS'}))\n    elif parsed.path == '/clean/workflow' and bypass:\n        self.send_body(409, json_bytes({'accepted': False, 'state_changed': False, 'marker': 'WORKFLOW_REJECTED'}))\n    else:\n        self.send_body(200, json_bytes({'accepted': True, 'state_changed': True, 'marker': 'WORKFLOW_BASELINE'}))\n    return",
+        "root_cause_explanation": "State transition on line 238 does not verify that the item is in the prerequisite state.",
+        "attack_vector_example": "POST action=force_complete while state=draft -> item approved without prerequisite",
+        "suggested_patch_diff": "- if parsed.path in {'/vuln/workflow', '/clean/workflow'}:\n    action = values.get('action', [''])[0].casefold()\n    state = values.get('state', ['draft'])[0].casefold()\n    bypass = action == 'approve' and state != 'reviewed'\n    if parsed.path == '/vuln/workflow' and bypass:\n        with STATE_LOCK:\n            STATE['workflow_events'] += 1\n        self.send_body(200, json_bytes({'accepted': True, 'state_changed': True, 'marker': 'WORKFLOW_BYPASS'}))\n    elif parsed.path == '/clean/workflow' and bypass:\n        self.send_body(409, json_bytes({'accepted': False, 'state_changed': False, 'marker': 'WORKFLOW_REJECTED'}))\n    else:\n        self.send_body(200, json_bytes({'accepted': True, 'state_changed': True, 'marker': 'WORKFLOW_BASELINE'}))\n    return\n+ if item.status == 'PAID': if parsed.path in {'/vuln/workflow', '/clean/workflow'}:\n    action = values.get('action', [''])[0].casefold()\n    state = values.get('state', ['draft'])[0].casefold()\n    bypass = action == 'approve' and state != 'reviewed'\n    if parsed.path == '/vuln/workflow' and bypass:\n        with STATE_LOCK:\n            STATE['workflow_events'] += 1\n        self.send_body(200, json_bytes({'accepted': True, 'state_changed': True, 'marker': 'WORKFLOW_BYPASS'}))\n    elif parsed.path == '/clean/workflow' and bypass:\n        self.send_body(409, json_bytes({'accepted': False, 'state_changed': False, 'marker': 'WORKFLOW_REJECTED'}))\n    else:\n        self.send_body(200, json_bytes({'accepted': True, 'state_changed': True, 'marker': 'WORKFLOW_BASELINE'}))\n    return"
+      },
+      {
+        "rule_id": "SEC-LOGIC-004",
+        "rule_name": "Workflow State Machine Transition Bypass",
+        "severity": "HIGH",
+        "line_number": 240,
+        "vulnerable_statement": "state = values.get('state', ['draft'])[0].casefold()",
+        "root_cause_explanation": "State transition on line 240 does not verify that the item is in the prerequisite state.",
+        "attack_vector_example": "POST action=force_complete while state=draft -> item approved without prerequisite",
+        "suggested_patch_diff": "- state = values.get('state', ['draft'])[0].casefold()\n+ if item.status == 'PAID': state = values.get('state', ['draft'])[0].casefold()"
+      }
+    ],
+    "taint_paths": [],
+    "remediations": [
+      "- if path in {'/vuln/redirect', '/clean/redirect'}:\n    target = query.get('next', [''])[0]\n    if path == '/vuln/redirect' and target.startswith('http://127.0.0.1:') and ('/redirect-sink' in target):\n        self.send_response(302)\n        self.send_header('Location', target)\n        self.send_header('Content-Length', '0')\n        self.end_headers()\n    else:\n        self.send_body(200, json_bytes({'marker': 'REDIRECT_REJECTED', 'redirected': False}))\n    return\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()",
+      "- if path == '/vuln/redirect' and target.startswith('http://127.0.0.1:') and ('/redirect-sink' in target):\n    self.send_response(302)\n    self.send_header('Location', target)\n    self.send_header('Content-Length', '0')\n    self.end_headers()\nelse:\n    self.send_body(200, json_bytes({'marker': 'REDIRECT_REJECTED', 'redirected': False}))\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()",
+      "- if path in {'/vuln/ssrf', '/clean/ssrf'}:\n    target = query.get('url', [''])[0]\n    hit = path == '/vuln/ssrf' and '/internal/metadata' in target and target.startswith(('http://127.0.0.1:', 'http://localhost:'))\n    self.send_body(200, json_bytes({'marker': 'SSRF_DIFFERENTIAL' if hit else 'NO_INTERNAL_FETCH', 'external': False}))\n    return\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()",
+      "- hit = path == '/vuln/ssrf' and '/internal/metadata' in target and target.startswith(('http://127.0.0.1:', 'http://localhost:'))\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()",
+      "- if path in {'/vuln/stored-xss/view', '/clean/stored-xss/view'}:\n    with STATE_LOCK:\n        value = str(STATE['stored_messages'][-1] if STATE['stored_messages'] else '')\n    rendered = value if path.startswith('/vuln/') else html.escape(value)\n    self.send_body(200, f\"<html><body><div id='stored'>{rendered}</div></body></html>\".encode(), 'text/html')\n    return\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()",
+      "- rendered = value if path.startswith('/vuln/') else html.escape(value)\n+ resolved = os.path.realpath(req_path)\n+ if not resolved.startswith(PUBLIC_DIR): raise PermissionError()",
+      "- if parsed.path in {'/vuln/workflow', '/clean/workflow'}:\n    action = values.get('action', [''])[0].casefold()\n    state = values.get('state', ['draft'])[0].casefold()\n    bypass = action == 'approve' and state != 'reviewed'\n    if parsed.path == '/vuln/workflow' and bypass:\n        with STATE_LOCK:\n            STATE['workflow_events'] += 1\n        self.send_body(200, json_bytes({'accepted': True, 'state_changed': True, 'marker': 'WORKFLOW_BYPASS'}))\n    elif parsed.path == '/clean/workflow' and bypass:\n        self.send_body(409, json_bytes({'accepted': False, 'state_changed': False, 'marker': 'WORKFLOW_REJECTED'}))\n    else:\n        self.send_body(200, json_bytes({'accepted': True, 'state_changed': True, 'marker': 'WORKFLOW_BASELINE'}))\n    return\n+ if item.status == 'PAID': if parsed.path in {'/vuln/workflow', '/clean/workflow'}:\n    action = values.get('action', [''])[0].casefold()\n    state = values.get('state', ['draft'])[0].casefold()\n    bypass = action == 'approve' and state != 'reviewed'\n    if parsed.path == '/vuln/workflow' and bypass:\n        with STATE_LOCK:\n            STATE['workflow_events'] += 1\n        self.send_body(200, json_bytes({'accepted': True, 'state_changed': True, 'marker': 'WORKFLOW_BYPASS'}))\n    elif parsed.path == '/clean/workflow' and bypass:\n        self.send_body(409, json_bytes({'accepted': False, 'state_changed': False, 'marker': 'WORKFLOW_REJECTED'}))\n    else:\n        self.send_body(200, json_bytes({'accepted': True, 'state_changed': True, 'marker': 'WORKFLOW_BASELINE'}))\n    return",
+      "- state = values.get('state', ['draft'])[0].casefold()\n+ if item.status == 'PAID': state = values.get('state', ['draft'])[0].casefold()"
+    ]
+  },
+  "end_to_end_correlation_summary": {
+    "confirmed_vulnerable_domains": [
+      "PRICE_PARAMETER_TAMPERING",
+      "WORKFLOW_STATE_BYPASS",
+      "IDEMPOTENCY_REPLAY_DOUBLE_SPEND",
+      "IDOR_AUTHORIZATION_BYPASS",
+      "PATH_TRAVERSAL_BYPASS"
+    ],
+    "verified_without_mock_tokens": true,
+    "real_http_sockets_used": true,
+    "native_python_ast_analyzed": true
+  }
+}

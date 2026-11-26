@@ -1,0 +1,169 @@
+{
+  "schema": "bba-pg590-page2-probe-stage-v1",
+  "status": "passed_page2_surface_probe",
+  "created_at": "2026-10-31T10:43:57.662130+08:00",
+  "purpose": "Determine, read-only and without a browser, whether NodeGoat re-renders a submitted value raw into attribute positions on pages other than /profile, so that a second page-level injection point is established from evidence rather than assumed from the templates.",
+  "accepted_run": "research/pg590_page2_probe_v1/20261031-104357-5d81f432/probe.json",
+  "accepted_run_sha256": "6f840fb9658e5499dbfd5419024356437941d45279f2af91bf7e44ea434e1222",
+  "script": "scripts/probe_pg590_page2_sinks.py",
+  "script_sha256": "f41fc4351cedb816c749e89803c4b5ac7088e76906223eeed4ec6821260e189b",
+  "image_ref": "nirocr/nodegoat@sha256:1384d404f1eb89ba218a5988cccde902bb6b606e3ec70f60b185183f9639c392",
+  "image_digest": "1384d404f1eb89ba218a5988cccde902bb6b606e3ec70f60b185183f9639c392",
+  "isolation": {
+    "network_mode": "none",
+    "browser_started": false,
+    "external_network_contacted": false,
+    "published_port_count": 0,
+    "bind_or_volume_mount_count": 0,
+    "tmpfs_paths": [
+      "/data/db",
+      "/run",
+      "/tmp"
+    ],
+    "auto_remove": false,
+    "fresh_container": true,
+    "target_cleanup": true,
+    "residual_container_exists": false
+  },
+  "probe": {
+    "payloads": {
+      "breakout": "x\" data-bba-inj=\"1",
+      "email": "e\" data-bba-einj=\"1@a.b"
+    },
+    "get_login": {
+      "status": 200,
+      "userName_tag": "<input type=\"text\" class=\"form-control\" id=\"userName\" name=\"userName\" value=\"\" placeholder=\"Enter User Name\">",
+      "attr_count": 7,
+      "value_is_empty": true
+    },
+    "post_login_bad_user": {
+      "status": 200,
+      "userName_tag": "<input type=\"text\" class=\"form-control\" id=\"userName\" name=\"userName\" value=\"x\" data-bba-inj=\"1\" placeholder=\"Enter User Name\">",
+      "attr_count": 8,
+      "injected_attribute_present": true,
+      "value_kept_intact": true,
+      "password_tag": "<input type=\"password\" class=\"form-control\" id=\"password\" name=\"password\" value=\"\" placeholder=\"Enter Password\">",
+      "password_value_empty": true,
+      "error_branch_visible": true
+    },
+    "post_signup_firstname_error": {
+      "status": 200,
+      "userName_tag": "<input type=\"text\" class=\"form-control\" id=\"userName\" value=\"x\" data-bba-inj=\"1\" name=\"userName\" placeholder=\"Enter user name\">",
+      "userName_injected_attribute_present": true,
+      "email_tag": "<input type=\"email\" class=\"form-control\" id=\"email\" name=\"email\" value=\"e\" data-bba-einj=\"1@a.b\" placeholder=\"Enter email\">",
+      "email_injected_attribute_present": true,
+      "firstName_tag": "<input type=\"text\" class=\"form-control\" id=\"firstName\" value=\"\" name=\"firstName\" placeholder=\"Enter first name\">",
+      "firstName_absent_or_empty": true
+    },
+    "auth_setup": {
+      "signup_status": 200,
+      "cookie_count": 1,
+      "logged_in": true
+    },
+    "get_allocations_path_payload": {
+      "status": 500,
+      "form_action_tag": null,
+      "injected_attribute_present": false,
+      "action_value_intact": false
+    },
+    "allocations_digit_prefixed": [
+      {
+        "prefix": "0",
+        "status": 500,
+        "form_action_tag": null,
+        "injected_attribute_present": false,
+        "action_value_intact": false
+      },
+      {
+        "prefix": "1",
+        "status": 200,
+        "form_action_tag": "<form action=\"/allocations/1x\" data-bba-inj=\"1\" method=\"get\" role=\"search\">",
+        "injected_attribute_present": true,
+        "action_value_intact": true
+      },
+      {
+        "prefix": "2",
+        "status": 200,
+        "form_action_tag": "<form action=\"/allocations/2x\" data-bba-inj=\"1\" method=\"get\" role=\"search\">",
+        "injected_attribute_present": true,
+        "action_value_intact": true
+      },
+      {
+        "prefix": "3",
+        "status": 200,
+        "form_action_tag": "<form action=\"/allocations/3x\" data-bba-inj=\"1\" method=\"get\" role=\"search\">",
+        "injected_attribute_present": true,
+        "action_value_intact": true
+      }
+    ]
+  },
+  "conclusions": {
+    "login_public_attribute_injection": {
+      "surface_id": "login_input_user_name",
+      "requires_auth": false,
+      "database_write": false,
+      "evidence": "POST /login with a delimiter-breaking userName re-renders input#userName with one extra attribute and the error branch visible",
+      "attribute_count_before": 7,
+      "attribute_count_after": 8,
+      "injected_attribute_present": true,
+      "password_field_reflected": false
+    },
+    "signup_public_attribute_injection": {
+      "surface_ids": [
+        "signup_input_user_name",
+        "signup_input_email"
+      ],
+      "requires_auth": false,
+      "database_write": false,
+      "evidence": "POST /signup rejected on firstName length still echoes userName and email raw into value=\"...\"",
+      "user_name_injected": true,
+      "email_injected": true,
+      "first_name_rendered_empty": true
+    },
+    "allocations_form_action_injection": {
+      "surface_id": "allocations_form_action",
+      "requires_auth": true,
+      "database_write": false,
+      "evidence": "GET /allocations/<digit><payload> renders form action=\"/allocations/<raw>\" with an extra attribute; a purely non-numeric segment 500s before render because the DAO runs parseInt(userId) first",
+      "renders_at_status_200": [
+        "1",
+        "2",
+        "3"
+      ],
+      "injected_for_prefixes": [
+        "1",
+        "2",
+        "3"
+      ]
+    },
+    "mapping_is_sink_class_not_page": {
+      "statement": "All probe-confirmed positions belong to one of two sink classes (executable_url / non_navigating_attribute); the page does not change the shape->landing mapping. Second pages therefore add page-holdout diversity only, not a new decision boundary.",
+      "new_decision_boundary_requires": "an implementation that escapes, encodes or filters, i.e. a different target rather than another NodeGoat page"
+    }
+  },
+  "preserved_diagnostics": [
+    {
+      "run": "research/pg590_page2_probe_v1/20261031-103927-3d348b10/probe.json",
+      "reason": "failed_probe: JSONDecodeError — target not yet ready for in-container HTTP"
+    },
+    {
+      "run": "research/pg590_page2_probe_v1/20261031-104109-3343df33/probe.json",
+      "reason": "probe fatal: unsubstituted placeholder __EMAIL_BREAKOUT__"
+    },
+    {
+      "run": "research/pg590_page2_probe_v1/20261031-104132-6712f6a9/probe.json",
+      "reason": "completed but /allocations lane 500 (non-numeric path segment)"
+    },
+    {
+      "run": "research/pg590_page2_probe_v1/20261031-104313-e58ad0cd/probe.json",
+      "reason": "completed but /allocations lane still 500 (digit-prefix not yet tried)"
+    }
+  ],
+  "not_claimed": [
+    "no vulnerability",
+    "no model accuracy",
+    "no training",
+    "no promotion",
+    "no browser runtime effect beyond rendered attribute structure"
+  ]
+}

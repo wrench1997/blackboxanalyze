@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>源码图诊断 · AST / CFG / DFG / CPG</title>
+  <link rel="stylesheet" href="/assets/cpg_analyze.css">
+</head>
+<body>
+  <main class="page-shell">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">BLACKBOXANALYZE · READ-ONLY RESEARCH TOOL</p>
+        <h1>源码图诊断</h1>
+        <p class="hero-copy">把 JavaScript / TypeScript 拖进来，一次性查看 AST、CFG、DFG、CPG 的真实节点和有向边。页面只做解析，不运行代码、不联网、不生成 payload。</p>
+      </div>
+      <a class="back-link" href="/infer">返回推理工作台</a>
+    </header>
+
+    <section class="upload-card" aria-labelledby="upload-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">STEP 01 · INPUT</p>
+          <h2 id="upload-title">选择要检查的源码</h2>
+        </div>
+        <span class="local-badge">本机 · 只读</span>
+      </div>
+      <div class="drop-zone" id="drop-zone" tabindex="0" role="button" aria-label="拖拽 JavaScript 或 TypeScript 文件到这里">
+        <div class="drop-icon">＋</div>
+        <strong>把 .js / .ts 文件拖到这里</strong>
+        <span>也可以选择单个文件，或选择一个源码目录</span>
+        <div class="picker-row">
+          <label class="secondary-button">选择文件<input id="file-picker" type="file" multiple accept=".js,.cjs,.mjs,.jsx,.ts,.cts,.mts,.tsx,.json"></label>
+          <label class="secondary-button">选择目录<input id="directory-picker" type="file" webkitdirectory directory multiple></label>
+        </div>
+      </div>
+      <div class="selection-bar">
+        <span id="selection-count">尚未选择文件</span>
+        <button class="text-button" id="clear-files" type="button">清空</button>
+      </div>
+      <div class="file-list" id="file-list"><p class="empty-state">支持 package.json + JS/TS 源码；目录中的 node_modules 不会被自动读取。</p></div>
+      <div class="action-row">
+        <button class="primary-button" id="analyze-button" type="button" disabled>开始一次性分析</button>
+        <button class="secondary-button" id="download-button" type="button" disabled>下载 JSON 结果</button>
+        <span class="run-status" id="run-status" role="status">等待输入</span>
+      </div>
+      <div class="explain">
+        <label><input id="candidate-model-toggle" type="checkbox"> 显式运行 v32 源码候选模型</label>
+        <p>默认关闭。候选分数未校准，不是漏洞结论；真实训练回执缺失时只显示未评估。最终确认仍需独立 oracle。</p>
+      </div>
+    </section>
+
+    <section class="pipeline-card" aria-label="分析阶段">
+      <div class="section-heading compact"><div><p class="eyebrow">STEP 02 · PIPELINE</p><h2>解析链路</h2></div><span class="pipeline-note">每一格都来自真实返回数据</span></div>
+      <div class="pipeline" id="pipeline">
+        <div class="pipeline-step" data-step="ast"><b>01</b><strong>AST</strong><span>语法树节点</span></div>
+        <i class="arrow">→</i>
+        <div class="pipeline-step" data-step="cfg"><b>02</b><strong>CFG</strong><span>控制流方向</span></div>
+        <i class="arrow">→</i>
+        <div class="pipeline-step" data-step="dfg"><b>03</b><strong>DFG</strong><span>定义到使用</span></div>
+        <i class="arrow">→</i>
+        <div class="pipeline-step" data-step="cpg"><b>04</b><strong>CPG</strong><span>关系合并</span></div>
+        <i class="arrow">→</i>
+        <div class="pipeline-step" data-step="projection"><b>05</b><strong>匿名投影</strong><span>默认不调用；候选可选</span></div>
+      </div>
+    </section>
+
+    <section id="result" class="result-stack" hidden>
+      <div id="candidate-model-result" class="source-card" role="status" aria-live="polite" hidden></div>
+      <div class="section-heading"><div><p class="eyebrow">STEP 03 · EVIDENCE</p><h2>先看结果</h2></div><span id="result-contract" class="contract-note">未运行</span></div>
+      <div class="metric-grid" id="metrics"></div>
+      <div class="diagnosis-grid" id="diagnosis"></div>
+      <div class="flow-card" id="flow-card"></div>
+
+      <div class="inspect-card">
+        <div class="section-heading compact"><div><p class="eyebrow">STEP 04 · INSPECT</p><h2>逐层查看真实数据</h2></div></div>
+        <div class="inspect-tabs" id="inspect-tabs" role="tablist">
+          <button class="inspect-tab active" data-layer="ast" type="button">AST 节点</button>
+          <button class="inspect-tab" data-layer="cfg" type="button">CFG 有向边</button>
+          <button class="inspect-tab" data-layer="dfg" type="button">DFG 数据流</button>
+          <button class="inspect-tab" data-layer="cpg" type="button">CPG 合并图</button>
+          <button class="inspect-tab" data-layer="projection" type="button">匿名投影</button>
+        </div>
+        <p class="explain" id="layer-explain">AST 是解析器看到的语法节点；点击一行可以跳到源码位置。</p>
+        <div class="table-wrap" id="layer-table"></div>
+      </div>
+
+      <div class="source-card">
+        <div class="section-heading compact"><div><p class="eyebrow">HUMAN AUDIT VIEW</p><h2>源码位置</h2></div><select id="source-file" aria-label="选择源码文件"></select></div>
+        <p class="explain">这里的源码仅用于本机研究人员核对行号和上下文；匿名模型投影不包含源码、包名或答案。</p>
+        <div class="source-window" id="source-window"><p class="empty-state">运行分析后显示源码。</p></div>
+      </div>
+
+      <details class="raw-details"><summary>查看完整 JSON（审计用）</summary><pre id="json-output"></pre></details>
+    </section>
+
+    <footer>静态诊断与候选分数都不是漏洞结论。默认只构造匿名投影；只有独立行为证据与人工复核才能确认漏洞。</footer>
+  </main>
+  <script src="/assets/cpg_analyze.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+services:
+  adversarial_db:
+
+    image: postgres:16-alpine
+    container_name: blackbox-adversarial-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_sec_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-blackbox_adversarial}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_adversarial_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-blackbox_adversarial}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  pg_adversarial_data:
+    name: blackbox_adversarial_pgdata

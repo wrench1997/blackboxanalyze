@@ -1,0 +1,75 @@
+{
+  "schema": "bba-browser-egress-task-audit-v1",
+  "startedAt": "2026-11-05T17-40-49-793Z",
+  "finishedAt": "2026-11-05T17:41:03.520Z",
+  "mode": "task_bound_baseline",
+  "note": "Loopback-only task-bound Electron audit; real local task API and per-task proxy.",
+  "electron": {
+    "page": {
+      "local": 200,
+      "http": "rejected",
+      "beacon": "queued",
+      "ws": "error",
+      "webrtc": {
+        "state": "done",
+        "candidates": 1
+      }
+    },
+    "http": 0,
+    "beacon": 0,
+    "ws": 0,
+    "udp": 4
+  },
+  "control": {
+    "page": {
+      "local": 200,
+      "http": "fulfilled",
+      "beacon": "queued",
+      "ws": "error",
+      "webrtc": {
+        "state": "done",
+        "candidates": 1
+      }
+    },
+    "http": 2,
+    "ws": 1,
+    "udp": 4
+  },
+  "checks": [
+    {
+      "name": "real task API is ready",
+      "passed": true,
+      "detail": "port 58856"
+    },
+    {
+      "name": "workbench loaded against the real task API",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "task-bound Chromium session created",
+      "passed": true,
+      "detail": "调查 bbb6201b · 等待你的检查意图"
+    },
+    {
+      "name": "task-bound webview target found",
+      "passed": true,
+      "detail": "id 3"
+    },
+    {
+      "name": "task-bound HTTP/WS probes did not reach out-of-scope server",
+      "passed": true,
+      "detail": "http=0 ws=0"
+    },
+    {
+      "name": "task-bound WebRTC UDP result",
+      "passed": false,
+      "detail": "udp=4"
+    },
+    {
+      "name": "control reaches out-of-scope HTTP/WS/UDP",
+      "passed": true,
+      "detail": "http=2 ws=1 udp=4"
+    }
+  ]
+}

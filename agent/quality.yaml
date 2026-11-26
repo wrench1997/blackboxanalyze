@@ -1,0 +1,10 @@
+# Quality verification configuration for blackboxanalyze.
+# Uses the project's dedicated Python environment (pg386gpu) which has
+# all dependencies installed. The default codex-cli .venv does not have
+# project deps and causes 127 collection errors.
+
+commands:
+  lint:
+    command: 'C:\Users\admin\.workbuddy\binaries\python\envs\pg386gpu\Scripts\python.exe -m py_compile app/lab_active_probe.py app/authorized_target_session.py app/codex_vuln_lab_adapter.py app/lab_model_policy.py scripts/run_pg386_model_generated_fixture_payload.py tests/test_lab_active_probe.py tests/test_pg388_deployment_contract.py tests/test_lab_model_policy.py tests/test_codex_vuln_lab_active_replay.py tests/test_pg393_codex_vuln_lab_replay.py tests/test_pg393_family_ledger.py'
+  test:
+    command: 'C:\Users\admin\.workbuddy\binaries\python\envs\pg386gpu\Scripts\python.exe -m pytest tests/test_lab_active_probe.py tests/test_pg388_deployment_contract.py tests/test_lab_model_policy.py tests/test_codex_vuln_lab_active_replay.py tests/test_pg393_codex_vuln_lab_replay.py tests/test_pg393_family_ledger.py -q --no-header'

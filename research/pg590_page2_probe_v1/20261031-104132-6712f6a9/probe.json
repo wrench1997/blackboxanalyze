@@ -1,0 +1,80 @@
+{
+  "schema": "bba-pg590-page2-survey-probe-v1",
+  "status": "completed_probe",
+  "created_at": "2026-10-31T10:41:32.828582+08:00",
+  "image_ref": "nirocr/nodegoat@sha256:1384d404f1eb89ba218a5988cccde902bb6b606e3ec70f60b185183f9639c392",
+  "image_digest": "1384d404f1eb89ba218a5988cccde902bb6b606e3ec70f60b185183f9639c392",
+  "payloads": {
+    "breakout": "x\" data-bba-inj=\"1",
+    "email_breakout": "e\" data-bba-einj=\"1@a.b",
+    "long_first_len": 120
+  },
+  "network_mode": "none",
+  "browser_started": false,
+  "external_network_contacted": false,
+  "database_write_expected": false,
+  "model_forward_count": 0,
+  "accuracy_evaluated": false,
+  "target_attestation": {
+    "container_id_sha256": "f31efcd6a500a6382898faf8dfa3de124b39c5b15c061f326f2d9e7af97593f3",
+    "image_ref": "nirocr/nodegoat@sha256:1384d404f1eb89ba218a5988cccde902bb6b606e3ec70f60b185183f9639c392",
+    "image_digest": "1384d404f1eb89ba218a5988cccde902bb6b606e3ec70f60b185183f9639c392",
+    "image_id": "sha256:1384d404f1eb89ba218a5988cccde902bb6b606e3ec70f60b185183f9639c392",
+    "network_mode": "none",
+    "external_network_contacted": false,
+    "published_port_count": 0,
+    "bind_or_volume_mount_count": 0,
+    "tmpfs_paths": [
+      "/data/db",
+      "/run",
+      "/tmp"
+    ],
+    "tmpfs_size_mib": {
+      "/data/db": 1024,
+      "/run": 16,
+      "/tmp": 256
+    },
+    "auto_remove": false,
+    "patch_kind": "none",
+    "patch_replacements": 0
+  },
+  "readiness": {
+    "ready": true,
+    "samples": 3
+  },
+  "probe_exit_code": 0,
+  "probe_stderr_class": "",
+  "probe": {
+    "payloads": {
+      "breakout": "x\" data-bba-inj=\"1",
+      "email": "e\" data-bba-einj=\"1@a.b"
+    },
+    "get_login": {
+      "status": 200,
+      "userName_tag": "<input type=\"text\" class=\"form-control\" id=\"userName\" name=\"userName\" value=\"\" placeholder=\"Enter User Name\">",
+      "attr_count": 7,
+      "value_is_empty": true
+    },
+    "post_login_bad_user": {
+      "status": 200,
+      "userName_tag": "<input type=\"text\" class=\"form-control\" id=\"userName\" name=\"userName\" value=\"x\" data-bba-inj=\"1\" placeholder=\"Enter User Name\">",
+      "attr_count": 8,
+      "injected_attribute_present": true,
+      "value_kept_intact": true,
+      "password_tag": "<input type=\"password\" class=\"form-control\" id=\"password\" name=\"password\" value=\"\" placeholder=\"Enter Password\">",
+      "password_value_empty": true,
+      "error_branch_visible": true
+    },
+    "post_signup_firstname_error": {
+      "status": 200,
+      "userName_tag": "<input type=\"text\" class=\"form-control\" id=\"userName\" value=\"x\" data-bba-inj=\"1\" name=\"userName\" placeholder=\"Enter user name\">",
+      "userName_injected_attribute_present": true,
+      "email_tag": "<input type=\"email\" class=\"form-control\" id=\"email\" name=\"email\" value=\"e\" data-bba-einj=\"1@a.b\" placeholder=\"Enter email\">",
+      "email_injected_attribute_present": true,
+      "firstName_tag": "<input type=\"text\" class=\"form-control\" id=\"firstName\" value=\"\" name=\"firstName\" placeholder=\"Enter first name\">",
+      "firstName_absent_or_empty": true
+    }
+  },
+  "target_cleanup": true,
+  "residual_container_exists": false
+}

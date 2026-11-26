@@ -1,0 +1,135 @@
+{
+  "name": "blackbox-analyze-desktop",
+  "version": "0.1.15",
+  "description": "閹哄牊娼堥張顒€婀寸純鎴犵彲鐎瑰鍙忛崚鍡樼€芥稉搴ょ槈閹诡喖浼愭担婊冨酱",
+  "author": "Blackbox Analyze",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test policy.test.cjs task-client.test.cjs task-control.test.cjs task-browser-session.test.cjs task-chat-history.test.cjs task-browser-http.test.cjs manual-http-replay.test.cjs replay-response-contract.test.cjs source-capture.test.cjs repository-selection.test.cjs dependency-selection.test.cjs task-browser-dialog-gate.test.cjs safe-navigation.test.cjs agent-page-context.test.cjs browser-interception.test.cjs authorized-web-scope.test.cjs task-local-proxy.test.cjs loopback-mitm-cert.test.cjs task-local-proxy-session.test.cjs visible-browser-executor.test.cjs visible-broker-diagnostic.test.cjs visible-page-navigation.test.cjs http-observation.test.cjs runtime-trace-correlation.test.cjs http-shape-presentation.test.cjs task-plan-presentation.test.cjs finding-report-presentation.test.cjs capability-inventory-presentation.test.cjs agent-turn-runner.test.cjs source-cpg-presentation.test.cjs task-report-export.test.cjs browser-mcp.test.cjs browser-mcp-bridge.test.cjs browser-mcp-host.test.cjs pg401_mutillidae_source_capture_runner.test.cjs task-session-client.test.cjs session-import-panel.test.cjs session-cookie-install.test.cjs packaging.test.cjs network-isolation-presentation.test.cjs",
+    "test:mcp-browser-e2e": "node browser-mcp-e2e.cjs",
+    "mcp:browser": "electron . --mcp-browser",
+    "mcp:browser:stdio": "node browser-mcp-stdio.cjs",
+    "mcp:browser:host": "node browser-mcp-host.cjs",
+    "test:task-browser-http-session": "node task-browser-http-session-e2e.cjs",
+    "smoke": "electron . --smoke",
+    "pack:win:dir": "electron-builder --win dir --x64",
+    "dist:win": "electron-builder --win nsis --x64",
+    "test:task-local-proxy-https-session": "node task-local-proxy-https-session-e2e.cjs",
+    "test:session-cookie-partition": "node session-cookie-partition-e2e.cjs",
+    "test:session-import-ui": "node session-import-ui-e2e.cjs",
+    "test:session-report-html": "node session-report-html-e2e.cjs",
+    "test:range-ux-note": "node range-ux-note-e2e.cjs"
+  },
+  "devDependencies": {
+    "electron": "44.7.2",
+    "electron-builder": "26.18.0"
+  },
+  "dependencies": {
+    "@peculiar/x509": "2.1.0",
+    "reflect-metadata": "0.2.2"
+  },
+  "productName": "Blackbox Analyze",
+  "build": {
+    "appId": "com.rongji.blackboxanalyze.desktop",
+    "productName": "Blackbox Analyze",
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "electronDist": "node_modules/electron/dist",
+    "files": [
+      "package.json",
+      "main.cjs",
+      "dsh-bridge.cjs",
+      "dsh-plugin-contract.cjs",
+      "dsh-managed-profile.cjs",
+      "workspace-selection.cjs",
+      "kernel-bridge.cjs",
+      "ipc-dto.cjs",
+      "task-browser-dialog-gate.cjs",
+      "replay-response-contract.cjs",
+      "preload.cjs",
+      "build/icon.ico",
+      "build/tray.png",
+      "simple-ui/**/*",
+      "tauri-ui-shim.js",
+      "task-plan-presentation.js",
+      "capability-inventory-presentation.js",
+      "network-isolation-presentation.js",
+      "session-cookie-install.cjs",
+      "session-chain-probe.cjs",
+      "session-export-endpoint.cjs",
+      "finding-report-presentation.js",
+      "agent-turn-runner.js",
+      "source-cpg-presentation.js",
+      "http-shape-presentation.js",
+      "policy.cjs",
+      "authorized-web-scope.cjs",
+      "task-client.cjs",
+    "audit-pipe-client.cjs",
+      "task-control.cjs",
+      "task-browser-session.cjs",
+      "task-chat-history.cjs",
+      "conversation-store.cjs",
+      "task-browser-http.cjs",
+      "manual-http-replay.cjs",
+      "source-capture.cjs",
+      "repository-selection.cjs",
+      "dependency-selection.cjs",
+      "safe-navigation.cjs",
+      "agent-page-context.cjs",
+      "dom-capture.js",
+      "browser-action-capture.js",
+      "browser-interception.cjs",
+      "task-local-proxy.cjs",
+      "scoped-request-decision.cjs",
+      "model-connection.cjs",
+      "loopback-mitm-cert.cjs",
+      "task-local-proxy-session.cjs",
+      "visible-browser-executor.cjs",
+      "visible-page-navigation.cjs",
+      "http-observation.cjs",
+      "runtime-trace-correlation.cjs",
+      "task-report-export.cjs",
+      "browser-mcp.cjs",
+      "browser-mcp-bridge.cjs",
+      "browser-mcp-stdio.cjs",
+      "workbench-customizations.cjs",
+      "ssh-manager.cjs"
+    ],
+    "extraResources": [
+      { "from": "../dsh-plugin-bba", "to": "bba-plugin", "filter": ["index.js", "package.json"] },
+      { "from": "dsh-cli", "to": "dsh-cli", "filter": ["bin/**/*", "launch.mjs", "runtime/**/*", "package.json"] },
+      { "from": "../app", "to": "app", "filter": ["**/*.py", "!**/*.pyc", "!**/__pycache__/**"] },
+      { "from": "../web", "to": "web" },
+      { "from": "../pentest", "to": "pentest", "filter": ["**/*.cjs", "**/*.js", "**/*.json", "!**/*.test.*"] },
+      { "from": "../logic", "to": "logic", "filter": ["**/*.cjs", "**/*.js", "**/*.json", "!**/*.test.*"] }
+    ],
+    "asar": true,
+    "afterPack": "build/after-pack.cjs",
+    "win": {
+      "icon": "build/icon.svg",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "${productName}-${version}-Setup.${ext}",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": false,
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

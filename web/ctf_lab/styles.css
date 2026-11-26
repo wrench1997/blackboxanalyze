@@ -1,0 +1,466 @@
+:root {
+  color-scheme: dark;
+  --bg: #0a0e17;
+  --surface: #111827;
+  --surface-2: #1a2234;
+  --border: #2a3548;
+  --text: #e5eaf3;
+  --muted: #8b96a8;
+  --cyan: #56d9d0;
+  --green: #62d49a;
+  --red: #ff6b77;
+  --amber: #f3b55f;
+  --blue: #69a6ff;
+  --violet: #9d8cff;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  min-height: 100vh;
+}
+
+.app { max-width: 1200px; margin: 0 auto; padding: 24px; }
+
+/* 全局导航栏 */
+.global-nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 16px;
+}
+.nav-left { display: flex; gap: 8px; }
+.nav-link {
+  padding: 8px 16px;
+  border-radius: 8px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+  transition: all 0.2s;
+}
+.nav-link:hover { color: var(--text); background: var(--surface-2); }
+.nav-link.active { color: #071110; background: var(--cyan); }
+.engine-indicator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface-2);
+  padding: 6px 12px;
+  border-radius: 20px;
+}
+.engine-indicator strong { color: var(--text); }
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 24px;
+}
+
+.brand { display: flex; align-items: center; gap: 14px; }
+.logo { font-size: 32px; }
+.brand h1 { font-size: 20px; margin-bottom: 4px; }
+.brand p { color: var(--muted); font-size: 13px; }
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--surface-2);
+  border-radius: 20px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+.dot.online { background: var(--green); }
+.dot.error { background: var(--red); }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 24px;
+  margin-bottom: 20px;
+}
+
+/* 挑战卡片 */
+.challenge-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.challenge-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 20px;
+  cursor: pointer;
+  transition: border-color 0.2s, transform 0.2s;
+}
+
+.challenge-card:hover {
+  border-color: var(--cyan);
+  transform: translateY(-2px);
+}
+
+.challenge-card.solved {
+  border-color: var(--green);
+  background: rgba(98,212,154,0.05);
+}
+
+.challenge-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.challenge-icon { font-size: 28px; }
+
+.challenge-status {
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.challenge-status.unsolved { background: rgba(243,181,95,0.15); color: var(--amber); }
+.challenge-status.solved { background: rgba(98,212,154,0.15); color: var(--green); }
+
+.challenge-card h3 { font-size: 16px; margin-bottom: 8px; }
+.challenge-card p { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+
+.challenge-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.difficulty {
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-weight: 700;
+  font-size: 11px;
+}
+.difficulty.easy { background: rgba(98,212,154,0.15); color: var(--green); }
+.difficulty.medium { background: rgba(243,181,95,0.15); color: var(--amber); }
+.difficulty.hard { background: rgba(255,107,119,0.15); color: var(--red); }
+
+/* 挑战详情 */
+.detail-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 20px;
+}
+.detail-header h2 { font-size: 20px; margin-bottom: 8px; }
+.detail-header p { color: var(--muted); font-size: 14px; }
+
+.detail-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.primary-btn {
+  padding: 10px 20px;
+  background: var(--cyan);
+  color: #071110;
+  border: none;
+  border-radius: 8px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+.primary-btn:hover { opacity: 0.85; }
+.primary-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.secondary-btn {
+  padding: 10px 20px;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+.secondary-btn:hover { opacity: 0.85; }
+
+.waf-info {
+  padding: 16px;
+  background: rgba(255,107,119,0.05);
+  border: 1px solid rgba(255,107,119,0.15);
+  border-radius: 8px;
+  margin-bottom: 20px;
+}
+.waf-info h3 { font-size: 14px; color: var(--red); margin-bottom: 10px; }
+.waf-info ul { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.waf-info li {
+  padding: 4px 10px;
+  background: rgba(255,107,119,0.1);
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--red);
+}
+.waf-info .hint { color: var(--muted); font-size: 13px; }
+
+.payload-input {
+  margin-bottom: 20px;
+}
+.payload-input h3 { font-size: 14px; margin-bottom: 10px; }
+
+.input-row {
+  display: flex;
+  gap: 10px;
+}
+.input-row input {
+  flex: 1;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 14px;
+}
+.input-row input:focus { outline: none; border-color: var(--cyan); }
+
+.result-area {
+  padding: 16px;
+  border-radius: 8px;
+  margin-bottom: 20px;
+}
+.result-area.success {
+  background: rgba(98,212,154,0.08);
+  border: 1px solid rgba(98,212,154,0.2);
+}
+.result-area.blocked {
+  background: rgba(255,107,119,0.08);
+  border: 1px solid rgba(255,107,119,0.2);
+}
+.result-area.attempt {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.result-title {
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+.result-area.success .result-title { color: var(--green); }
+.result-area.blocked .result-title { color: var(--red); }
+.result-area.attempt .result-title { color: var(--cyan); }
+
+.result-message { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+.result-payload {
+  padding: 8px 12px;
+  background: rgba(0,0,0,0.3);
+  border-radius: 6px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+  color: var(--amber);
+  word-break: break-all;
+}
+
+.history-area h3 { font-size: 14px; margin-bottom: 10px; }
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.history-item {
+  display: flex;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.history-status {
+  min-width: 50px;
+  font-weight: 700;
+}
+.history-status.success { color: var(--green); }
+.history-status.blocked { color: var(--red); }
+.history-status.attempt { color: var(--cyan); }
+
+.history-payload {
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  flex: 1;
+  word-break: break-all;
+}
+
+.history-result { color: var(--amber); }
+
+.loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 40px;
+}
+
+.spinner {
+  width: 40px;
+  height: 40px;
+  border: 3px solid var(--border);
+  border-top-color: var(--cyan);
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.loading p { color: var(--muted); }
+
+/* 挑战卡片激活态 */
+.challenge-card.active {
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 1px var(--cyan);
+}
+
+.primary-btn.ai-btn {
+  background: linear-gradient(135deg, var(--cyan), var(--blue));
+  color: #071110;
+}
+
+/* AI 认知推断多轮对局时间轴 */
+.ai-timeline-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--cyan);
+  margin: 16px 0 10px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.timeline-node {
+  padding: 14px 16px;
+  background: var(--surface-2);
+  border-radius: 8px;
+  border-left: 4px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.timeline-node.timeline-success {
+  border-left-color: var(--green);
+  background: rgba(98, 212, 154, 0.08);
+}
+
+.timeline-node.timeline-blocked {
+  border-left-color: var(--red);
+  background: rgba(255, 107, 119, 0.05);
+}
+
+.timeline-node.timeline-attempt {
+  border-left-color: var(--cyan);
+}
+
+.node-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.node-round {
+  font-weight: 700;
+  color: var(--cyan);
+  background: rgba(86,217,208,0.15);
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+
+.node-variant code {
+  color: var(--amber);
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.node-conf strong {
+  color: var(--text);
+}
+
+.node-status {
+  margin-left: auto;
+  font-weight: 700;
+}
+.timeline-success .node-status { color: var(--green); }
+.timeline-blocked .node-status { color: var(--red); }
+.timeline-attempt .node-status { color: var(--cyan); }
+
+.node-reason {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.4;
+}
+
+.node-payload {
+  padding: 8px 12px;
+  background: rgba(0,0,0,0.3);
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--amber);
+  word-break: break-all;
+}
+.node-payload code {
+  color: #fff;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.node-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted);
+  border-top: 1px dashed var(--border);
+  padding-top: 6px;
+  gap: 8px;
+}
+
+.tokens-pill {
+  font-family: ui-monospace, Consolas, monospace;
+  color: var(--cyan);
+}
+

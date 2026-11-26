@@ -1,0 +1,19 @@
+# Vendored DeepSeek Harness CLI runtime.
+#
+# node_modules/ and runtime/ are produced by `npm install` in this folder plus
+# `node prune.cjs`; they are build outputs, not source. Rebuild with:
+#   cd desktop/dsh-cli
+#   npm install --omit=dev
+#   node prune.cjs ".map,.pdb"
+#   node prune.cjs ".ts,.cts,.mts"
+#   copy node.exe into runtime/   (must be Node >= 24.9.0; Electron's own binary
+#                                  cannot be used -- see note below)
+#
+# Why a real node.exe and not the app's electron.exe:
+# dsh's native addon (node-addon-require-builtin) allowlists exact Electron
+# versions. This app runs Electron 44.7.2; the allowlist in 0.2.2-rc.5 is
+# 43.0.0 / 44.0.0 / 44.7.0 / 44.11.5 / 45.0.0-alpha.6. 44.7.2 is not on it, so
+# ELECTRON_RUN_AS_NODE fails at boot with "unsupported Electron runtime
+# fingerprint". A standalone node.exe sidesteps the whole allowlist.
+node_modules/
+runtime/
