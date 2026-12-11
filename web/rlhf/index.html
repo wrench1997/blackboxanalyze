@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BlackBoxAnalyze · DPO &amp; RLHF 专业安全标注平台</title>
+  <link rel="stylesheet" href="/rlhf/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>BlackBoxAnalyze DPO &amp; RLHF 标注平台</h1>
+      <span class="tag-pill">UCPG · MCTS · AAR · Dual-Brain</span>
+    </div>
+    <div class="top-controls">
+      <label style="font-size:12px;color:var(--muted)">标注员
+        <input id="annotator-input" class="input-sm" value="security-auditor" style="width:130px" />
+      </label>
+      <button id="btn-blind-toggle" class="btn active" type="button" title="盲测模式：隐藏模型名称防止先验偏见">盲测 A/B: 开</button>
+      <button id="btn-seed-import" class="btn" type="button">导入项目种子</button>
+      <button id="btn-rollout-modal" class="btn" type="button">在线采样 Rollout</button>
+      <button id="btn-new-task" class="btn" type="button">+ 新建 / 导入</button>
+      <button id="btn-export-modal" class="btn" type="button">导出训练集</button>
+      <button id="btn-view-toggle" class="btn primary" type="button">数据看板</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-filters">
+        <input id="filter-search" class="input-sm" placeholder="搜索任务标题、代码、Task ID..." />
+        <div class="filter-row">
+          <select id="filter-status">
+            <option value="all">全部状态</option>
+            <option value="pending" selected>待标注 (Pending)</option>
+            <option value="annotated">已标注 (Annotated)</option>
+          </select>
+          <select id="filter-type">
+            <option value="all">全部任务类型</option>
+          </select>
+        </div>
+        <select id="filter-rule">
+          <option value="all">全部 14 维安全不变式</option>
+        </select>
+        <div class="queue-stats">
+          <span id="queue-count">加载中...</span>
+          <span>快捷键: <span class="kbd">J</span>/<span class="kbd">K</span> 切换</span>
+        </div>
+      </div>
+      <div id="task-list" class="task-list"></div>
+    </aside>
+
+    <main class="workspace">
+      <!-- 标注工作区 -->
+      <section id="annotate-view">
+        <div id="empty-state" class="card" style="display:none;text-align:center;padding:40px 20px">
+          <h3>当前筛选条件下暂无任务</h3>
+          <p style="color:var(--muted)">点击右上角 <b>「导入项目种子」</b> 即可加载 BlackBoxAnalyze 专属审计、MCTS 补丁、WAF 载荷与双脑轨迹样本。</p>
+          <button id="btn-empty-seed" class="btn primary" type="button">一键导入项目种子数据</button>
+        </div>
+
+        <div id="task-workspace" style="display:none">
+          <div class="ws-progress-bar">
+            <span id="ws-progress-text" style="font-size:12px;color:var(--muted);white-space:nowrap">0 / 0</span>
+            <div class="progress-track"><div id="ws-progress-fill" class="progress-fill"></div></div>
+            <button id="btn-diff-toggle" class="btn" type="button" title="高亮 A 与 B 之间的差异行">高亮 A/B 差异</button>
+            <button id="btn-prev-task" class="btn" type="button">← 上一条</button>
+            <button id="btn-next-task" class="btn" type="button">跳过 / 下一条 →</button>
+          </div>
+          <div class="card">
+            <div class="meta-strip">
+              <span id="ws-status" class="badge pending">pending</span>
+              <span id="ws-type" class="badge type">audit_reasoning</span>
+              <span id="ws-rule" class="badge rule">SEC-LOGIC-003</span>
+              <span id="ws-lang" class="badge">python</span>
+              <span id="ws-split" class="badge type">train</span>
+              <span id="ws-origin" style="font-size:12px;color:var(--muted);margin-left:auto"></span>
+              <button id="btn-run-verifier" class="btn" type="button">运行确定性 Verifier (RLVR)</button>
+            </div>
+            <div id="verifier-result" class="cpg-box" style="display:none;margin-bottom:8px"></div>
+            <h2 id="ws-title" style="margin:4px 0 10px;font-size:17px"></h2>
+            <div id="ws-prompt" class="prompt-box"></div>
+            <div id="ws-code-wrap" class="code-block" style="display:none"></div>
+            <details id="ws-cpg-details" style="margin-top:10px">
+              <summary style="cursor:pointer;color:#93c5fd;font-size:12.5px">展开 Tree-sitter UCPG / 形式化证据上下文</summary>
+              <div id="ws-cpg" class="cpg-box"></div>
+            </details>
+          </div>
+
+          <!-- DPO + RLHF 双栏对比 -->
+          <div class="compare-grid">
+            <div id="card-a" class="resp-card">
+              <div class="resp-header">
+                <strong>候选输出 A <span id="model-a-badge" class="badge" style="margin-left:6px">隐藏</span></strong>
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span style="font-size:12px;color:var(--muted)">综合分: <b id="reward-a-val">3.0</b>/5</span>
+                  <button class="btn primary quick-choose" data-choose="A_BETTER" type="button" style="padding:3px 9px;font-size:11.5px">选 A (1)</button>
+                </div>
+              </div>
+              <div id="vpills-a" class="verifier-pills"></div>
+              <div id="resp-a-body" class="resp-body"></div>
+              <div class="preset-row">
+                <span style="font-size:11px;color:var(--muted)">一键打分:</span>
+                <button class="preset-btn" data-side="A" data-preset="5" type="button">全 5 分</button>
+                <button class="preset-btn" data-side="A" data-preset="4" type="button">全 4 分</button>
+                <button class="preset-btn" data-side="A" data-preset="3" type="button">全 3 分</button>
+                <button class="preset-btn" data-side="A" data-preset="1" type="button">全 1 分</button>
+              </div>
+              <div class="rubric-grid" id="rubric-a"></div>
+            </div>
+
+            <div id="card-b" class="resp-card">
+              <div class="resp-header">
+                <strong>候选输出 B <span id="model-b-badge" class="badge" style="margin-left:6px">隐藏</span></strong>
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span style="font-size:12px;color:var(--muted)">综合分: <b id="reward-b-val">3.0</b>/5</span>
+                  <button class="btn primary quick-choose" data-choose="B_BETTER" type="button" style="padding:3px 9px;font-size:11.5px">选 B (2)</button>
+                </div>
+              </div>
+              <div id="vpills-b" class="verifier-pills"></div>
+              <div id="resp-b-body" class="resp-body"></div>
+              <div class="preset-row">
+                <span style="font-size:11px;color:var(--muted)">一键打分:</span>
+                <button class="preset-btn" data-side="B" data-preset="5" type="button">全 5 分</button>
+                <button class="preset-btn" data-side="B" data-preset="4" type="button">全 4 分</button>
+                <button class="preset-btn" data-side="B" data-preset="3" type="button">全 3 分</button>
+                <button class="preset-btn" data-side="B" data-preset="1" type="button">全 1 分</button>
+              </div>
+              <div class="rubric-grid" id="rubric-b"></div>
+            </div>
+          </div>
+
+          <!-- DPO 偏好裁决与提交面板 -->
+          <div class="card">
+            <div class="decision-bar">
+              <button class="pref-btn" data-pref="A_BETTER" type="button"><span class="kbd">1</span> A 更优 (Chosen=A)</button>
+              <button class="pref-btn" data-pref="B_BETTER" type="button"><span class="kbd">2</span> B 更优 (Chosen=B)</button>
+              <button class="pref-btn" data-pref="TIE_BOTH_GOOD" type="button"><span class="kbd">3</span> 平局都好</button>
+              <button class="pref-btn" data-pref="BOTH_BAD" type="button"><span class="kbd">4</span> 都差 (建议重写 Gold)</button>
+              <span style="margin-left:auto;font-size:12px;color:var(--muted)">偏好强度 (Margin):
+                <select id="ann-margin">
+                  <option value="1">1 - 轻微优势</option>
+                  <option value="2" selected>2 - 明显更优</option>
+                  <option value="3">3 - 压倒性更优</option>
+                </select>
+              </span>
+            </div>
+
+            <div class="form-grid">
+              <label style="font-size:12.5px">确认安全不变式编号
+                <select id="ann-rule" style="width:100%;margin-top:4px"></select>
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;padding-top:18px;cursor:pointer">
+                <input id="ann-hallucination" type="checkbox" />
+                <span>存在「幻觉 / 编造 AST 行号或不存在函数」</span>
+              </label>
+            </div>
+
+            <div class="form-grid">
+              <div>
+                <label style="font-size:12px;color:var(--muted)">Gold Chosen 重写 / 修正（可选，填则优先作为 DPO Chosen 与 SFT 目标）</label>
+                <textarea id="ann-gold" rows="3" placeholder="当两个候选都不够准确时，在此输入标准答案或修正补丁..."></textarea>
+              </div>
+              <div>
+                <label style="font-size:12px;color:var(--muted)">审校批注 / Critique（用于 Reward Model 归因）</label>
+                <textarea id="ann-critique" rows="3" placeholder="简述 A/B 差异原因，如：A 准确识别了 GORM 全局句柄泄漏 SEC-FRAMEWORK-004..."></textarea>
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px">
+              <span id="ann-history-hint" style="font-size:12px;color:var(--muted)"></span>
+              <div style="display:flex;gap:8px">
+                <button id="btn-submit" class="btn success" type="button">提交标注并下一条 <span class="kbd">Ctrl+Enter</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 数据看板视图 -->
+      <section id="stats-view" style="display:none">
+        <div class="stats-cards" id="stats-cards"></div>
+        <div class="compare-grid">
+          <div class="card">
+            <h3 style="margin-top:0">模型 DPO 胜率榜 (Model Leaderboard)</h3>
+            <table class="data-table" id="leaderboard-table">
+              <thead><tr><th>模型 / 引擎</th><th>胜 (Win)</th><th>负 (Loss)</th><th>平 (Tie)</th><th>胜率</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0">按任务类型分布</h3>
+            <table class="data-table" id="type-table">
+              <thead><tr><th>任务类型</th><th>总样本</th><th>已标注</th><th>完成率</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">后训练质检与多人一致性 (Post-Training QA &amp; IAA)</h3>
+          <div class="stats-cards" id="qa-cards"></div>
+          <div id="iaa-disagreements" style="font-size:12.5px;color:var(--muted)"></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">14 维安全不变式覆盖分布</h3>
+          <div id="rule-coverage" style="display:flex;flex-wrap:wrap;gap:8px"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 新建 / 导入模态框 -->
+  <div id="modal-import" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 style="margin:0">新建标注任务 / 批量导入 JSONL</h3>
+        <button class="btn" type="button" onclick="closeModal('modal-import')">关闭</button>
+      </div>
+      <div class="card" style="margin-bottom:12px">
+        <h4 style="margin:0 0 8px">方式一：新建单条 DPO/RLHF 任务</h4>
+        <div class="form-grid">
+          <input id="new-title" class="input-sm" placeholder="任务标题（如：Spring AOP 自调用修复对比）" />
+          <select id="new-type"></select>
+          <select id="new-rule"></select>
+          <input id="new-lang" class="input-sm" value="python" placeholder="语言 (go/java/python/js/http)" />
+        </div>
+        <textarea id="new-prompt" rows="2" placeholder="Prompt / 审计任务描述..."></textarea>
+        <textarea id="new-code" rows="3" style="margin-top:6px" placeholder="上下文代码 / HTTP 请求报文（可选）..."></textarea>
+        <div class="form-grid" style="margin-top:6px">
+          <textarea id="new-resp-a" rows="3" placeholder="候选输出 A..."></textarea>
+          <textarea id="new-resp-b" rows="3" placeholder="候选输出 B..."></textarea>
+        </div>
+        <div class="form-grid" style="margin-top:6px">
+          <input id="new-model-a" class="input-sm" value="DeepSeek-V4-Flash-0731" placeholder="模型 A 名称" />
+          <input id="new-model-b" class="input-sm" value="PG417-AAR-Reasoner" placeholder="模型 B 名称" />
+        </div>
+        <button id="btn-create-task" class="btn primary" type="button" style="margin-top:8px">创建任务</button>
+      </div>
+
+      <div class="card" style="margin-bottom:0">
+        <h4 style="margin:0 0 8px">方式二：批量粘贴 JSONL（每行含 prompt, response_a/chosen, response_b/rejected）</h4>
+        <textarea id="jsonl-input" rows="4" placeholder='{"prompt":"...", "response_a":"...", "response_b":"...", "rule_id":"SEC-LOGIC-003"}'></textarea>
+        <button id="btn-import-jsonl" class="btn success" type="button" style="margin-top:8px">批量导入 JSONL</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 在线采样 Rollout 模态框 -->
+  <div id="modal-rollout" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 style="margin:0">On-Policy 在线模型采样 (Best-of-2 Rollout)</h3>
+        <button class="btn" type="button" onclick="closeModal('modal-rollout')">关闭</button>
+      </div>
+      <div class="form-grid">
+        <input id="ro-endpoint" class="input-sm" value="http://127.0.0.1:18001/v1/chat/completions" placeholder="OpenAI 兼容接口地址" />
+        <input id="ro-model" class="input-sm" value="DeepSeek-V4-Flash-0731" placeholder="模型 ID" />
+        <input id="ro-apikey" class="input-sm" type="password" placeholder="API Key（本地服务可留空）" />
+        <input id="ro-title" class="input-sm" placeholder="任务标题（如：TOCTOU 在线采样对比）" />
+        <select id="ro-type"></select>
+        <select id="ro-rule"></select>
+        <input id="ro-lang" class="input-sm" value="go" placeholder="语言" />
+      </div>
+      <textarea id="ro-prompt" rows="2" placeholder="输入审计/修复/Payload 生成 Prompt..."></textarea>
+      <textarea id="ro-code" rows="4" style="margin-top:6px" placeholder="上下文源码或 HTTP 报文（可选）..."></textarea>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
+        <label style="font-size:12px">Temp A: <input id="ro-ta" class="input-sm" value="0.2" style="width:60px" /></label>
+        <label style="font-size:12px">Temp B: <input id="ro-tb" class="input-sm" value="0.8" style="width:60px" /></label>
+        <button id="btn-run-rollout" class="btn primary" type="button" style="margin-left:auto">采样生成 A/B 并加入队列</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导出模态框 -->
+  <div id="modal-export" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 style="margin:0">导出可训练数据集 (DPO / LLaMA-Factory / RLHF / SFT)</h3>
+        <button class="btn" type="button" onclick="closeModal('modal-export')">关闭</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+        <select id="export-format">
+          <option value="dpo">DPO Pairwise (TRL / OpenRLHF)</option>
+          <option value="llamafactory_dpo">LLaMA-Factory DPO (ShareGPT Ranking)</option>
+          <option value="rlhf_reward">RLHF Reward Model (多维评分)</option>
+          <option value="sft">SFT Gold Messages</option>
+        </select>
+        <select id="export-type">
+          <option value="all">全部任务类型</option>
+        </select>
+        <select id="export-split">
+          <option value="all">全部切分 (All Splits)</option>
+          <option value="train">仅训练集 (train)</option>
+          <option value="val">仅验证集 (val)</option>
+          <option value="holdout">仅留出集 (holdout)</option>
+        </select>
+        <select id="export-margin">
+          <option value="1">Margin ≥ 1</option>
+          <option value="2">Margin ≥ 2 (高质量)</option>
+          <option value="3">Margin = 3 (强偏好)</option>
+        </select>
+        <label style="font-size:12px;display:flex;align-items:center;gap:4px">
+          <input id="export-sys" type="checkbox" checked /> 含 System Prompt
+        </label>
+        <button id="btn-preview-export" class="btn" type="button">刷新预览</button>
+        <button id="btn-download-export" class="btn primary" type="button">下载 .jsonl</button>
+        <button id="btn-download-parquet" class="btn success" type="button">下载 .parquet</button>
+      </div>
+      <div id="export-meta" style="font-size:12px;color:var(--muted);margin-bottom:8px"></div>
+      <details style="margin-bottom:8px">
+        <summary style="cursor:pointer;color:#93c5fd;font-size:12px">展开 LLaMA-Factory dataset_info.json 配置片段</summary>
+        <pre id="export-lf-info" class="cpg-box" style="margin-top:6px"></pre>
+      </details>
+      <pre id="export-preview" class="code-block" style="padding:10px;max-height:320px;overflow:auto;white-space:pre-wrap"></pre>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/rlhf/assets/app.js"></script>
+</body>
+</html>
