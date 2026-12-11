@@ -2518,8 +2518,10 @@ const { installSessionCookies, countOriginCookies } = require('./session-cookie-
 // profile's route once and cache it. Never throws, never blocks longer than the timeout.
 let dshModelCache=null;
 // Resolving the saved connection is a shell round-trip; keep the answer so a reconnect
-// does not repeat it (and cannot wedge on it).
+// does not repeat it (and cannot wedge on it). Keyed by agent mode + endpoint so
+// switching DS <-> RJ in settings never reuses the other brain's patch.
 let savedConnectionCache=null;
+let savedConnectionCacheKey='';
 async function resolveDshModel(fallback){
 const env=String(process.env.BBA_DSH_MODEL||'').trim();
 if(env)return env;
@@ -6658,8 +6660,25 @@ async function action(event, kind, data) {
       // Compact UI: use the connection the operator already saved (URL + key in the
       // Windows Credential Manager / safeStorage cache) instead of the profile's loopback placeholder.
       // Skipped when a patch/profile is given explicitly or BBA_DSH_PROFILE is set.
+      // Agent mode from the settings page: 'rj-only' promotes the cerebellum
+      // (RJ_Model) endpoint to the main brain so its training can be watched
+      // turn by turn without DeepSeek in front of it. 'ds-only' drops the
+      // cerebellum env below. Anything else keeps the dual-brain behaviour.
+      const agentMode = ['ds-only', 'dual', 'rj-only'].includes(String(data?.agent_mode || ''))
+        ? String(data.agent_mode) : 'dual';
+      const rjOnly = agentMode === 'rj-only' && !managedMm;
       let saved=null;
-      if(managedMm&&managedMm.base_url&&managedMm.model&&typeof modelConnection!=='undefined'){
+      if(rjOnly&&typeof modelConnection!=='undefined'){
+        const rjUrl = modelConnection.validBaseUrl(data?.cerebellum_base_url);
+        const rjModel = typeof data?.cerebellum_model === 'string' && data.cerebellum_model.trim()
+          ? data.cerebellum_model.trim() : '';
+        if(!rjUrl||!rjModel) throw new Error('rj_only_config_missing');
+        saved = await modelConnection.resolveConnection({
+          base_url: rjUrl, model: rjModel,
+          api_key: typeof data?.cerebellum_api_key === 'string' ? data.cerebellum_api_key : '',
+        });
+        if(saved&&!saved.patch)throw new Error(saved.error||'model_not_resolved');
+      } else if(managedMm&&managedMm.base_url&&managedMm.model&&typeof modelConnection!=='undefined'){
         saved = await modelConnection.resolveConnection({
           base_url: managedMm.base_url,
           model: managedMm.model,
@@ -6670,12 +6689,14 @@ async function action(event, kind, data) {
         // Resolving the saved connection shells out to cmdkey and PowerShell when uncached. Doing that
         // on every reconnect is both slow and a way to wedge the IPC channel, so the
         // result is cached for the life of the process and reused verbatim.
-        if(!savedConnectionCache){
+        const cacheKey = `${agentMode}|${modelConnection.validBaseUrl(data?.base_url ?? data?.baseUrl) || ''}|${typeof data?.model === 'string' ? data.model : ''}`;
+        if(!savedConnectionCache||savedConnectionCacheKey!==cacheKey){
           try{
             savedConnectionCache = await Promise.race([
               modelConnection.resolveConnection(data||{}),
               new Promise((resolve) => setTimeout(() => resolve(null), 12000)),
             ]);
+            savedConnectionCacheKey = cacheKey;
           }catch(error){ console.error('[dsh] saved connection unavailable:',String(error?.message||error).slice(0,160)); }
         }
         saved = savedConnectionCache;
@@ -7337,10 +7358,16 @@ async function action(event, kind, data) {
       }
       const profileDir=path.join(require('node:os').homedir(),'.dsh','profiles',runtimeProfile);
       const bindingContract=require('./dsh-plugin-contract.cjs').inspectBindingPlugin(profileDir).state;
-      const cerebellumUrl = (managedMm && managedMm.cerebellum_base_url)
+      // Agent mode gates the cerebellum env: ds-only sends nothing (the
+      // cerebellum tools then report unavailable in the kernel), rj-only
+      // points them at the same RJ endpoint that is driving the conversation.
+      const cerebellumEnabled = agentMode !== 'ds-only';
+      const cerebellumUrl = !cerebellumEnabled ? null
+        : (managedMm && managedMm.cerebellum_base_url)
         ? modelConnection.validBaseUrl(managedMm.cerebellum_base_url)
         : (typeof modelConnection !== 'undefined' ? modelConnection.validBaseUrl(data?.cerebellum_base_url) : '');
-      const cerebellumModel = (managedMm && managedMm.cerebellum_model)
+      const cerebellumModel = !cerebellumEnabled ? ''
+        : (managedMm && managedMm.cerebellum_model)
         ? String(managedMm.cerebellum_model).trim()
         : (typeof data?.cerebellum_model === 'string' && data.cerebellum_model.trim().length > 0 && data.cerebellum_model.trim().length <= 200 ? data.cerebellum_model.trim() : '');
       const cerebellumKey = (managedMm && managedMm.cerebellum_api_key ? String(managedMm.cerebellum_api_key).trim() : '')

@@ -15,6 +15,7 @@
     cerebellum: 'RJ_Model',
     cerebellumState: 'configured',
     cerebellumModels: [],
+    agentMode: 'dual',
     kernel: '',
   };
   const $ = id => document.getElementById(id);
@@ -42,8 +43,14 @@
     ask?.classList.toggle('done', hasConversation && state.connected);
     if (ask) ask.querySelector('em').textContent = state.busy ? '处理中' : hasConversation && state.connected ? '可以开始' : '等待开始';
 
-    const brainLabel = shortModel(state.model, 'DeepSeek');
-    const cerebellumLabel = shortModel(state.cerebellum, 'RJ_Model');
+    // 按智能体模式显示：ds-only 只显示主脑，rj-only 主脑位显示 RJ。
+    const mode = state.agentMode || 'dual';
+    const brainLabel = mode === 'rj-only'
+      ? shortModel(state.cerebellum, 'RJ_Model')
+      : shortModel(state.model, 'DeepSeek');
+    const cerebellumLabel = mode === 'ds-only'
+      ? '小脑未启用'
+      : shortModel(state.cerebellum, 'RJ_Model');
 
     const pill = $('dual-brain-pill');
     if (pill) {
@@ -114,6 +121,10 @@
       if (typeof model === 'string' && model) state.cerebellum = model;
       state.cerebellumState = status;
       if (Array.isArray(models)) state.cerebellumModels = models;
+      paint();
+    },
+    setAgentMode(mode) {
+      if (['ds-only', 'dual', 'rj-only'].includes(mode)) state.agentMode = mode;
       paint();
     },
   };

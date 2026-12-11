@@ -535,6 +535,17 @@
           </header>
 
           <p id="managed-model-notice" class="muted settings-hint" hidden></p>
+
+          <div class="settings-field" style="border-bottom:0;padding-bottom:4px">
+            <span class="settings-field-label" id="agent-mode-label">智能体模式</span>
+            <div class="segmented" id="agent-mode" role="radiogroup" aria-labelledby="agent-mode-label">
+              <button type="button" role="radio" data-value="ds-only" aria-checked="false">仅 DeepSeek</button>
+              <button type="button" role="radio" data-value="dual" aria-checked="true">DS + RJ 双脑</button>
+              <button type="button" role="radio" data-value="rj-only" aria-checked="false">仅 RJ_Model</button>
+            </div>
+            <p class="muted settings-hint" id="agent-mode-hint">双脑：DeepSeek 主导对话，RJ_Model 做代码复核小脑。仅 RJ_Model：RJ 直接跑对话，适合单独观察小脑训练效果。</p>
+          </div>
+
           <div class="settings-card">
             <div class="settings-field">
               <label for="model-url">服务地址</label>
@@ -549,6 +560,22 @@
               </div>
               <input id="model-name-custom" class="settings-custom-model" type="text" placeholder="输入自定义模型 ID" maxlength="200" autocomplete="off" spellcheck="false" hidden>
               <div id="model-options" class="model-options" role="list" hidden></div>
+            </div>
+
+            <div class="settings-field" id="cerebellum-fields">
+              <span class="settings-field-label">小脑 RJ_Model <span class="muted">（代码复核 / 视觉排查）</span></span>
+              <label for="cerebellum-url">RJ 服务地址</label>
+              <input id="cerebellum-url" type="text" placeholder="例如 http://112.111.7.91:7980/RJ_Model/v1" autocomplete="off" spellcheck="false">
+              <label for="cerebellum-name" style="margin-top:10px">RJ 模型名称</label>
+              <div class="settings-inline">
+                <select id="cerebellum-name" class="settings-select" aria-label="RJ 模型名称"></select>
+                <button type="button" id="cerebellum-detect" class="ghost-button">刷新模型</button>
+              </div>
+              <input id="cerebellum-name-custom" class="settings-custom-model" type="text" placeholder="输入自定义模型 ID" maxlength="200" autocomplete="off" spellcheck="false" hidden>
+              <div id="cerebellum-options" class="model-options" role="list" hidden></div>
+              <label for="cerebellum-key" style="margin-top:10px">RJ API 密钥</label>
+              <input id="cerebellum-key" type="password" placeholder="留空以保留已保存的密钥（与主脑同地址时可共用）" maxlength="2500" autocomplete="new-password">
+              <p class="muted settings-hint" id="cerebellum-status" role="status"></p>
             </div>
 
             <div class="settings-field">

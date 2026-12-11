@@ -81,17 +81,19 @@ const permissionMode = document.getElementById('permission-mode');
 // to travel with the start request; changing it later needs a reconnect.
 function startRequest(base) {
   const mode = permissionMode && permissionMode.value;
+  const agentMode = readAgentMode();
+  // 小脑配置：ds-only 不下发；dual / rj-only 下发 RJ 地址与模型。
+  // 函数在模式段定义之前声明，但只在运行时被调用，届时模式段已执行完毕。
   let cerebellum = {};
-  try {
-    const raw = JSON.parse(localStorage.getItem('bba.tauri.cerebellum.v1') || 'null');
-    if (raw && typeof raw.baseUrl === 'string' && raw.baseUrl.trim()) {
-      cerebellum = {
-        cerebellum_base_url: raw.baseUrl.trim(),
-        ...(typeof raw.model === 'string' && raw.model.trim() ? { cerebellum_model: raw.model.trim() } : {}),
-      };
-    }
-  } catch { /* optional cerebellum config */ }
-  return { ...(base || {}), ...cerebellum, ...(mode ? { permission_mode: mode } : {}),
+  const cere = typeof effectiveCerebellum === 'function' ? effectiveCerebellum() : null;
+  if (cere && cere.baseUrl) {
+    cerebellum = {
+      cerebellum_base_url: cere.baseUrl,
+      ...(cere.model ? { cerebellum_model: cere.model } : {}),
+    };
+  }
+  return { ...(base || {}), ...cerebellum, agent_mode: agentMode,
+    ...(mode ? { permission_mode: mode } : {}),
     ...(kernelWorkspaceId && !chatTaskId && !taskSwitchTarget ? { workspace_id: kernelWorkspaceId } : {}) };
 }
 
@@ -1089,9 +1091,140 @@ function createModelSelector(selectEl, customEl, defaults = []) {
   return { getValue, setValue, setOptions };
 }
 
+// 小脑配置的 localStorage 键。模式逻辑（下方 agent-mode 段）与保存逻辑共用，
+// 必须在任何引用之前定义，否则 const 暂时性死区会直接抛错。
+const CEREBELLUM_KEY = 'bba.tauri.cerebellum.v1';
+
 const mainModelSelector = createModelSelector(modelName, modelNameCustom, [
   config.dualBrain?.brain?.defaultName || 'DeepSeek-V4-Flash-0731',
 ]);
+
+/* ---------- 智能体模式：仅 DS / DS+RJ 双脑 / 仅 RJ ---------- */
+// 模式决定启动内核时用哪个模型当主脑、小脑工具指向谁：
+// - ds-only：只有主脑 DS，小脑工具不可用；
+// - dual：DS 主脑 + RJ 小脑（默认，与旧行为一致）；
+// - rj-only：RJ_Model 直接当主脑跑对话，小脑工具也指向同一个 RJ，
+//   用来单独观察 RJ 的训练效果，不被 DS 的推理掩盖。
+const AGENT_MODE_KEY = 'bba.agentMode.v1';
+const AGENT_MODES = ['ds-only', 'dual', 'rj-only'];
+const AGENT_MODE_HINTS = {
+  'ds-only': '仅 DeepSeek：主脑单独工作，代码复核小脑不启用。',
+  dual: '双脑：DeepSeek 主导对话，RJ_Model 做代码复核小脑。',
+  'rj-only': '仅 RJ_Model：RJ 直接跑对话（主脑），小脑工具也指向同一个 RJ，适合单独看小脑训练效果。',
+};
+const cerebellumUrlEl = document.getElementById('cerebellum-url');
+const cerebellumNameEl = document.getElementById('cerebellum-name');
+const cerebellumNameCustomEl = document.getElementById('cerebellum-name-custom');
+const cerebellumKeyEl = document.getElementById('cerebellum-key');
+const cerebellumOptionsEl = document.getElementById('cerebellum-options');
+const cerebellumStatusEl = document.getElementById('cerebellum-status');
+const cerebellumFieldsEl = document.getElementById('cerebellum-fields');
+const agentModeHintEl = document.getElementById('agent-mode-hint');
+const cerebellumSelector = createModelSelector(cerebellumNameEl, cerebellumNameCustomEl, [
+  config.dualBrain?.cerebellum?.defaultName || 'RJ_Model',
+]);
+
+function readAgentMode() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AGENT_MODE_KEY) || 'null');
+    return AGENT_MODES.includes(raw?.mode) ? raw.mode : 'dual';
+  } catch { return 'dual'; }
+}
+
+function readCerebellumConfig() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CEREBELLUM_KEY) || 'null');
+    return {
+      baseUrl: typeof raw?.baseUrl === 'string' ? raw.baseUrl.trim() : '',
+      model: typeof raw?.model === 'string' ? raw.model.trim() : '',
+    };
+  } catch { return { baseUrl: '', model: '' }; }
+}
+
+function paintAgentMode(mode) {
+  const group = document.getElementById('agent-mode');
+  if (group) {
+    group.querySelectorAll('button[data-value]').forEach(btn => {
+      btn.setAttribute('aria-checked', btn.dataset.value === mode ? 'true' : 'false');
+    });
+  }
+  if (agentModeHintEl) agentModeHintEl.textContent = AGENT_MODE_HINTS[mode] || AGENT_MODE_HINTS.dual;
+  // DS-only 时小脑字段整体禁用；其余两种模式都要能编辑 RJ 配置。
+  if (cerebellumFieldsEl) {
+    cerebellumFieldsEl.querySelectorAll('input, select, button').forEach(el => { el.disabled = mode === 'ds-only'; });
+    cerebellumFieldsEl.style.opacity = mode === 'ds-only' ? '0.55' : '';
+  }
+  // 通知标题区双脑徽标刷新（state.js 读 agentMode 决定显示哪个模型名）。
+  window.BBAWorkbench?.setAgentMode?.(mode);
+}
+
+function saveAgentMode(mode) {
+  const next = AGENT_MODES.includes(mode) ? mode : 'dual';
+  try { localStorage.setItem(AGENT_MODE_KEY, JSON.stringify({ mode: next })); } catch { /* 本次会话有效 */ }
+  paintAgentMode(next);
+  return next;
+}
+
+// 当前模式下启动内核要用的主脑连接：rj-only 时用 RJ 配置顶上主脑。
+function effectiveMainConnection() {
+  const mode = readAgentMode();
+  if (mode === 'rj-only') {
+    const cere = readCerebellumConfig();
+    if (cere.baseUrl) return { baseUrl: cere.baseUrl, model: cere.model || cerebellumSelector.getValue() };
+  }
+  return savedConnection;
+}
+
+// 当前模式下小脑是否启用、指向哪里。ds-only 返回 null（不下发）。
+function effectiveCerebellum() {
+  const mode = readAgentMode();
+  if (mode === 'ds-only') return null;
+  const cere = readCerebellumConfig();
+  const baseUrl = cere.baseUrl || (cerebellumUrlEl ? cerebellumUrlEl.value.trim() : '');
+  const model = cere.model || cerebellumSelector.getValue();
+  if (!baseUrl) return null;
+  return { baseUrl, model };
+}
+
+{
+  const group = document.getElementById('agent-mode');
+  if (group) {
+    group.addEventListener('click', event => {
+      const button = event.target.closest('button[data-value]');
+      if (!button) return;
+      saveAgentMode(String(button.dataset.value || ''));
+      settingsStatus.textContent = '智能体模式已切换，保存设置后生效。';
+    });
+    group.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      const buttons = [...group.querySelectorAll('button[data-value]')];
+      const index = buttons.findIndex(b => b.getAttribute('aria-checked') === 'true');
+      const next = event.key === 'ArrowRight'
+        ? Math.min(buttons.length - 1, index + 1) : Math.max(0, index - 1);
+      if (next === index) return;
+      event.preventDefault();
+      buttons[next].focus();
+      saveAgentMode(String(buttons[next].dataset.value || ''));
+    });
+  }
+  // RJ 字段初始化为已保存的小脑配置；没有则按主脑网关地址推导一次（旧行为）。
+  const cere = readCerebellumConfig();
+  if (cerebellumUrlEl && cere.baseUrl) cerebellumUrlEl.value = cere.baseUrl;
+  if (cere.model) cerebellumSelector.setValue(cere.model);
+  document.getElementById('cerebellum-detect')?.addEventListener('click', () => {
+    void probeProviderModels({
+      urlEl: cerebellumUrlEl, keyEl: cerebellumKeyEl, optionsEl: cerebellumOptionsEl,
+      selector: cerebellumSelector, buttonEl: document.getElementById('cerebellum-detect'),
+    });
+  });
+  cerebellumUrlEl?.addEventListener('change', () => {
+    void probeProviderModels({
+      urlEl: cerebellumUrlEl, keyEl: cerebellumKeyEl, optionsEl: cerebellumOptionsEl,
+      selector: cerebellumSelector, buttonEl: document.getElementById('cerebellum-detect'), quiet: true,
+    });
+  });
+  paintAgentMode(readAgentMode());
+}
 
 function invalidateAddressResults() {
   keyStatusGeneration++;
@@ -1197,7 +1330,7 @@ if (presetRow) {
 }
 
 /* ---------- 代码复核 / 视觉引擎内部配置（向后兼容） ---------- */
-const CEREBELLUM_KEY = 'bba.tauri.cerebellum.v1';
+// CEREBELLUM_KEY 已在上方模式段前统一定义，这里不再重复声明。
 
 function normalizeModelBaseUrl(raw) {
   const trimmed = String(raw || '').trim();
@@ -1491,14 +1624,40 @@ document.getElementById('settings-save').addEventListener('click', async event =
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !modelId || modelId.length > 200) throw new Error('invalid');
     const value = { baseUrl: url.href.replace(/\/$/, ''), model: modelId };
     modelUrl.value = value.baseUrl;
-    const matchGateway = value.baseUrl.match(/^(https?:\/\/[^/]+)\/deepseek\/v1$/i);
-    if (matchGateway) {
-      try {
-        localStorage.setItem(CEREBELLUM_KEY, JSON.stringify({
-          baseUrl: `${matchGateway[1]}/RJ_Model/v1`,
-          model: config.dualBrain?.cerebellum?.defaultName || 'RJ_Model',
-        }));
-      } catch { /* ignore storage quota */ }
+    // 小脑配置：设置页里填了就用填的；没填且主脑是网关 /deepseek/v1 时按旧规则推导。
+    const agentMode = readAgentMode();
+    const cereModelId = cerebellumSelector.getValue();
+    let cereUrl = '';
+    let cereModel = cereModelId;
+    if (agentMode !== 'ds-only') {
+      const rawCere = cerebellumUrlEl ? cerebellumUrlEl.value.trim() : '';
+      const cereInput = rawCere && !/^[a-z][a-z0-9+.-]*:/i.test(rawCere) ? `http://${rawCere}` : rawCere;
+      if (cereInput) {
+        const cereParsed = new URL(cereInput);
+        if (!['http:', 'https:'].includes(cereParsed.protocol) || cereParsed.username || cereParsed.password || cereParsed.search || cereParsed.hash || !cereModelId || cereModelId.length > 200) throw new Error('invalid_cerebellum');
+        cereUrl = cereParsed.href.replace(/\/$/, '');
+        if (cerebellumUrlEl) cerebellumUrlEl.value = cereUrl;
+      } else {
+        const matchGateway = value.baseUrl.match(/^(https?:\/\/[^/]+)\/deepseek\/v1$/i);
+        if (matchGateway) {
+          cereUrl = `${matchGateway[1]}/RJ_Model/v1`;
+          cereModel = config.dualBrain?.cerebellum?.defaultName || 'RJ_Model';
+          if (cerebellumUrlEl) cerebellumUrlEl.value = cereUrl;
+          cerebellumSelector.setValue(cereModel);
+        }
+      }
+      if (agentMode === 'rj-only' && !cereUrl) throw new Error('invalid_cerebellum');
+      if (cereUrl) {
+        try { localStorage.setItem(CEREBELLUM_KEY, JSON.stringify({ baseUrl: cereUrl, model: cereModel })); }
+        catch { /* ignore storage quota */ }
+      }
+    }
+    // RJ 密钥：填了就存到 RJ 地址的凭据条目；与主脑同地址时主脑密钥会自动复用。
+    const cereSecret = cerebellumKeyEl ? cerebellumKeyEl.value : '';
+    if (cereSecret && cereUrl) {
+      if (!api?.core) throw new Error('credential_save_failed');
+      await api.core.invoke('credential_save', { baseUrl: cereUrl, secret: cereSecret });
+      if (cerebellumKeyEl && cerebellumKeyEl.value === cereSecret) cerebellumKeyEl.value = '';
     }
     const secret = modelKey.value;
     if (secret) {
@@ -1514,7 +1673,11 @@ document.getElementById('settings-save').addEventListener('click', async event =
     mainModelSelector.setValue(modelId);
     localStorage.setItem('bba.tauri.connection.v1', JSON.stringify(value));
     savedConnection = value;
-    if (!connected) window.BBAWorkbench?.setConnection(false, modelId);
+    if (!connected) {
+      const eff = effectiveMainConnection();
+      window.BBAWorkbench?.setConnection(false, eff ? eff.model : modelId);
+      if (cereModel) window.BBAWorkbench?.setCerebellum?.(cereModel, agentMode === 'ds-only' ? 'disabled' : 'configured');
+    }
     // 保存后停留在设置页，只提示结果；返回工作台由左下角按钮或右上角 × 完成。
     void refreshKeyStatus();
     if (connected) {
@@ -1523,14 +1686,16 @@ document.getElementById('settings-save').addEventListener('click', async event =
       // one is saved, so the next turn fails with a transport error against a
       // stale address. Restart it here instead of asking the user to.
       settingsStatus.textContent = '保存成功，正在用新配置重连…';
-      await reconnectWithNewSettings(value);
+      await reconnectWithNewSettings(effectiveMainConnection() || value);
     } else {
       settingsStatus.textContent = '保存成功';
     }
   } catch (error) {
-    settingsStatus.textContent = error.message === 'invalid' || error instanceof TypeError
-      ? '请填写有效的服务地址和模型名称，地址中不能包含密钥。'
-      : '保存未完成，请检查密钥或本机凭据管理器后重试。';
+    settingsStatus.textContent = error.message === 'invalid_cerebellum'
+      ? '请填写有效的 RJ 服务地址和模型名称，地址中不能包含密钥；仅 RJ_Model 模式下 RJ 地址必填。'
+      : error.message === 'invalid' || error instanceof TypeError
+        ? '请填写有效的服务地址和模型名称，地址中不能包含密钥。'
+        : '保存未完成，请检查密钥或本机凭据管理器后重试。';
   } finally { button.disabled = false; }
 });
 
@@ -3454,7 +3619,7 @@ if (!api?.core || !api?.event) {
         contextBlocks.push(`[附加侧边浏览器页面]\nURL: ${item.url}\n标题: ${item.title}\n${btns}\n${ins}\n页面文字节选:\n${String(item.textExcerpt || '').slice(0, 2200)}`);
       }
     }
-    if (visionImages.length) {
+    if (visionImages.length && readAgentMode() !== 'ds-only') {
       status('页面视觉分析中');
       const cere = readCerebellumSaved();
       const vRes = await request('vision-analyze', {
@@ -3470,7 +3635,7 @@ if (!api?.core || !api?.event) {
         contextBlocks.unshift(`[页面视觉识别提示]\n用户附带了 ${visionImages.length} 张图片，但视觉识别服务暂不可用（${vRes?.error || '未连接'}）。请先结合其余上下文回答。`);
       }
     }
-    const needsCodeCerebellum = /(源码|代码|审计|逆向|反编译|框架|插件|cve|白盒|项目|漏洞)/i.test(text);
+    const needsCodeCerebellum = readAgentMode() !== 'ds-only' && /(源码|代码|审计|逆向|反编译|框架|插件|cve|白盒|项目|漏洞)/i.test(text);
     if (needsCodeCerebellum) {
       contextBlocks.push('[白盒审计协作提示] 若本次涉及本地源码审计、开源框架/插件 CVE 排查或反编译代码分析，请优先调用 `bba_cerebellum_scan_workspace`（并发全库快扫 + 跨文件校验函数内联 + 自动匹配 41 万+ 离线 CVE）或 `bba_cerebellum_review`（单段源码复核）完成初筛，再结合结果做深入调用链追踪与实测验证。');
     }
