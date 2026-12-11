@@ -123,7 +123,14 @@ def _provider_failure_attempt(endpoint: str, error: Exception) -> dict[str, obje
     }
 
 
-MAX_PAYLOAD_BYTES = 10 * 1024 * 1024  # 10 MB limit to prevent memory DoS
+# The upstream server is authoritative for context length; this bridge only
+# relays what it reports. MAX_PAYLOAD_BYTES is a runaway-payload guard sized
+# far above any real server window (1M tokens is ~4 MB of JSON), not a
+# second context limit.
+MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
+UPSTREAM_TIMEOUT_SECONDS = 1800
+MODELS_TIMEOUT_SECONDS = 10
+FALLBACK_MAX_MODEL_LEN = 65_536
 MAX_BROWSER_SOURCE_FILES = 32
 MAX_BROWSER_SOURCE_BYTES = 1_048_576
 _CHROME_EXTENSION_ID_RE = re.compile(r"[a-p]{32}\Z")
@@ -271,6 +278,46 @@ def start_or_get_demo_target() -> dict[str, object]:
     }
 
 
+def _upstream_base_url() -> str:
+    """Resolve the configured provider base URL (the /v1 root)."""
+    import os
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+    except Exception:
+        pass
+    return os.getenv("LLM_BASE_URL", "http://127.0.0.1:18001/v1").rstrip("/")
+
+
+def _upstream_model_entry() -> dict[str, object]:
+    """Relay the provider's own model entry so its window is never re-invented here.
+
+    The server owns max_model_len: an SM80 box reports 64K, a Hopper box 1M.
+    If the provider is unreachable the bridge still answers, but says the
+    window is unknown instead of asserting a number it did not observe.
+    """
+    import urllib.request
+
+    entry: dict[str, object] = {
+        "id": "DeepSeek-V4-Flash-0731", "object": "model", "owned_by": "deepseek-gpu4-7",
+    }
+    try:
+        request = urllib.request.Request(f"{_upstream_base_url()}/models", method="GET")
+        with urllib.request.urlopen(request, timeout=MODELS_TIMEOUT_SECONDS) as response:
+            payload = json.loads(response.read(1_048_576).decode("utf-8"))
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and row.get("id") == "DeepSeek-V4-Flash-0731":
+                value = row.get("max_model_len")
+                if type(value) is int and value > 0:
+                    entry["max_model_len"] = value
+                return entry
+    except Exception:
+        pass
+    entry["max_model_len_state"] = "unavailable_from_provider"
+    return entry
+
+
 def _proxy_llm_chat_completions(raw_body: bytes, auth_header: str = "") -> tuple[int, dict[str, object]]:
     """Forwards Chrome Extension /v1/chat/completions to DeepSeek-V4-Flash via SSH tunnel (GPU 4-7) or configured gateway."""
     import os
@@ -295,7 +342,7 @@ def _proxy_llm_chat_completions(raw_body: bytes, auth_header: str = "") -> tuple
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(endpoint, data=raw_body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=35) as resp:
+        with urllib.request.urlopen(req, timeout=UPSTREAM_TIMEOUT_SECONDS) as resp:
             resp_bytes = resp.read()
             return resp.status, json.loads(resp_bytes.decode("utf-8"))
     except Exception as error:
@@ -368,7 +415,7 @@ class LocalAIToolHandler(BaseHTTPRequestHandler):
             self.end_headers()
             models_data = {
                 "object": "list",
-                "data": [{"id": "DeepSeek-V4-Flash-0731", "object": "model", "owned_by": "deepseek-gpu4-7"}],
+                "data": [_upstream_model_entry()],
             }
             self.wfile.write(json.dumps(models_data, ensure_ascii=False).encode("utf-8"))
         elif self.path in ("/experience/stats", "/v1/experience/stats"):
@@ -445,7 +492,7 @@ class LocalAIToolHandler(BaseHTTPRequestHandler):
         for endpoint in candidate_endpoints:
             req = urllib.request.Request(endpoint, data=raw_body, headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=120) as resp:
+                with urllib.request.urlopen(req, timeout=UPSTREAM_TIMEOUT_SECONDS) as resp:
                     upstream_status = getattr(resp, "status", None)
                     if upstream_status is None:
                         upstream_status = resp.getcode()
@@ -517,7 +564,7 @@ class LocalAIToolHandler(BaseHTTPRequestHandler):
             self.send_response(413)
             self._set_cors_headers()
             self.end_headers()
-            self.wfile.write(json.dumps({"status": "error", "error": "Payload exceeds 10MB limit"}).encode("utf-8"))
+            self.wfile.write(json.dumps({"status": "error", "error": "Payload exceeds 64MB limit"}).encode("utf-8"))
             return
 
         post_body = self.rfile.read(content_len) if content_len > 0 else b"{}"

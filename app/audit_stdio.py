@@ -59,10 +59,12 @@ async def _serve() -> None:
     from app.audit_task_store import metadata as audit_metadata  # noqa: PLC0415
     from app.db.session import engine as audit_engine  # noqa: PLC0415
     from app.audit_tasks_api import router as audit_tasks_router  # noqa: PLC0415
+    from app.pen_test_routes import router as pen_test_router  # noqa: PLC0415
 
     audit_metadata.create_all(audit_engine)
     app = FastAPI(title="Blackbox Analyze Audit Pipe")
     app.include_router(audit_tasks_router)
+    app.include_router(pen_test_router)
 
     @app.get("/api/audit/capabilities")
     async def _audit_capabilities() -> dict:

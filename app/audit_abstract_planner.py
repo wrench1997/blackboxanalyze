@@ -356,10 +356,10 @@ class AbstractPlanner:
         # same fixed DeepSeek bridge. Do not inherit llm_client's generic
         # provider/model settings here: an unbound fallback could choose an
         # active probe without a DeepSeek decision receipt.
-        from .deepseek_task_chat import ENDPOINT,MODEL_ID,MAX_RESPONSE_CHARS
+        from .deepseek_task_chat import CHAT_TIMEOUT_SECONDS,ENDPOINT,MODEL_ID,MAX_RESPONSE_BYTES,MAX_RESPONSE_CHARS
         from .deepseek_provider_binding import build_direct_opener,provider_binding
         binding=provider_binding()
-        self.url=binding.endpoint;self.model=MODEL_ID;self.timeout=90
+        self.url=binding.endpoint;self.model=MODEL_ID;self.timeout=CHAT_TIMEOUT_SECONDS;self.max_response_bytes=MAX_RESPONSE_BYTES
         self.max_response_chars=MAX_RESPONSE_CHARS
         self.provider=binding.provider
         self._headers=binding.headers()
@@ -440,14 +440,14 @@ observed effect; do not repeat the parent or invent another transport.'''
             'messages':[{'role':'system','content':system},
                 {'role':'user','content':json.dumps(model_context,separators=(',',':'))}]}
         encoded=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf-8')
-        if len(encoded)>1_048_576:raise PlannerError('planner_request_capacity')
+        if len(encoded)>self.max_response_bytes:raise PlannerError('planner_request_capacity')
         request=urllib.request.Request(self.url,data=encoded,
             headers=self._headers)
         try:
             with self.opener.open(request,timeout=self.timeout) as response:
                 if getattr(response,'status',200)!=200:raise PlannerError('planner_http_status')
-                raw=response.read(1_048_577)
-                if len(raw)>1_048_576:raise PlannerError('planner_response_capacity')
+                raw=response.read(self.max_response_bytes+1)
+                if len(raw)>self.max_response_bytes:raise PlannerError('planner_response_capacity')
                 result=json.loads(raw)
         except urllib.error.HTTPError as error:
             raise PlannerError('planner_http_status_'+str(error.code)) from None

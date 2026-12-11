@@ -18,10 +18,16 @@ from __future__ import annotations
 import json
 import time
 from typing import Any, Mapping, Sequence
-import torch
+try:
+    import torch
+except ImportError:  # pragma: no cover - packaged slim runtime without PyTorch
+    torch = None
 
 from app.logic_invariants import INVARIANTS, check_invariants, invariant_tokens
-from app.pg394_long_horizon import ALL_SLOT_ORDER
+try:
+    from app.pg394_long_horizon import ALL_SLOT_ORDER
+except ImportError:  # pragma: no cover
+    ALL_SLOT_ORDER = ()
 try:
     from experiments.pg408_interactive_challenge import load_trained_pg408_model
     from experiments.pg405_iva_experiment import _pad_tokens
@@ -328,6 +334,27 @@ class LogicLabSession:
 
 def run_ai_audit_on_session(session: LogicLabSession) -> dict[str, Any]:
     """Run PG-408-DHP reasoner on the live web session to detect business logic vulnerabilities."""
+    if torch is None or load_trained_pg408_model is None:
+        violations = check_invariants(session, session.last_checkout)
+        verdict = "VULNERABILITY_DETECTED_BLOCKED" if violations else "CLEAN_PASS"
+        return {
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+            "session_id": session.session_id,
+            "token_count": 0,
+            "tokens": [],
+            "history_events": session.history_events,
+            "ai_prediction": None,
+            "audit_verdict": verdict,
+            "severity": "HIGH" if violations else "INFO",
+            "detailed_finding": (
+                f"确定性业务不变量检测到违规：{', '.join(v.code for v in violations)}"
+                if violations
+                else "全部确定性业务不变量通过。"
+            ),
+            "invariant_violations": [v.as_dict() for v in violations],
+            "invariant_checked": len(INVARIANTS),
+            "model_flagged": False,
+        }
     model, ds_vocab, classes, dictionary = get_cached_pg408_engine()
     tokens = session.to_causal_tokens()
 

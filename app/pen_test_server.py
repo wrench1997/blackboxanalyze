@@ -6,8 +6,9 @@
 3. 展示渗透测试 payload 与过程步骤
 
 安全边界：
-- 仅允许 localhost / 127.0.0.1 / 私有 Docker 网络目标
-- 所有请求由 operator 显式确认
+- 默认允许任意已授权的 http/https 目标（仅在设置 BBA_REQUIRE_LOOPBACK_PROBES=1 时退回仅限 localhost）
+- 爬虫与探测阶段严格同源锁定在目标 origin 内，禁止跳转到第三方域名
+- 所有有状态探测由 operator 显式确认
 - 不存储原始响应体
 """
 
@@ -17,6 +18,7 @@ import asyncio
 import hashlib
 import html
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -147,14 +149,28 @@ PAYLOAD_TEMPLATES: dict[str, list[dict[str, str]]] = {
     ],
 }
 
-def _validate_target_url(url: str) -> str:
-    """验证目标 URL 是否在允许范围内。"""
+def _origin_tuple(parsed: urllib.parse.SplitResult) -> tuple[str, str, int]:
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower()
+    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
+def _validate_target_url(url: str, *, allowed_target_url: str | None = None) -> str:
+    """验证目标 URL 格式、协议，并在同源范围内限制爬取/探测。"""
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme not in ("http", "https"):
         raise ValueError("仅支持 http/https 协议")
-    host = parsed.hostname or ""
-    if host not in ALLOWED_HOSTS and not host.endswith(".localhost"):
-        raise ValueError(f"目标主机 {host} 不在允许范围内（仅限 localhost/127.0.0.1）")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("目标 URL 缺少有效主机名")
+    if os.environ.get("BBA_REQUIRE_LOOPBACK_PROBES") == "1":
+        if host not in ALLOWED_HOSTS and not host.endswith(".localhost"):
+            raise ValueError(f"目标主机 {host} 不在允许范围内（仅限 localhost/127.0.0.1）")
+    if allowed_target_url:
+        base = urllib.parse.urlsplit(allowed_target_url)
+        if _origin_tuple(parsed) != _origin_tuple(base):
+            raise ValueError(f"目标主机 {host} 超出当前目标同源范围")
     return url
 
 
@@ -176,8 +192,53 @@ def _sha256(obj: Any) -> str:
     return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
+def _extract_tech_fingerprints(headers: Mapping[str, Any], body: str, url: str) -> list[dict[str, str | None]]:
+    """从响应头、Cookie 与页面内容提取服务组件和显式版本号线索。"""
+    items: list[dict[str, str | None]] = []
+    seen: set[tuple[str, str | None]] = set()
+
+    def add(component: str, category: str, version: str | None, evidence: str) -> None:
+        key = (component, version)
+        if key in seen:
+            return
+        seen.add(key)
+        items.append({"component": component, "category": category, "version": version, "evidence": evidence[:120]})
+
+    lower_headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    server = lower_headers.get("server", "")
+    if server:
+        m = re.search(r"([A-Za-z0-9_.-]+?)/([\d.]+)", server)
+        add(m.group(1) if m else server.split("/")[0], "server", m.group(2) if m else None, f"Server: {server}")
+    powered = lower_headers.get("x-powered-by", "")
+    if powered:
+        m = re.search(r"([A-Za-z0-9_.-]+?)(?:/([\d.]+))?$", powered)
+        add(m.group(1) if m else powered, "runtime", m.group(2) if (m and m.group(2)) else None, f"X-Powered-By: {powered}")
+    set_cookie = lower_headers.get("set-cookie", "")
+    if "jsessionid" in set_cookie.lower():
+        add("Java Servlet", "runtime", None, "Cookie JSESSIONID")
+    if "rememberme=deleteme" in set_cookie.lower():
+        add("Apache Shiro", "framework", None, "Set-Cookie rememberMe=deleteMe")
+
+    sample = f"{url}\n{body[:65536]}"
+    patterns = (
+        ("ylcms", "cms", r"\bylcms(?:[\s/_-]*v?(\d+\.\d+(?:\.\d+)*))?"),
+        ("JEAF", "framework", r"\bjeaf(?:[\s/_-]*v?(\d+\.\d+(?:\.\d+)*))?"),
+        ("Spring Boot", "framework", r"Whitelabel Error Page|spring-boot(?:[-_/](\d+\.\d+(?:\.\d+)?))?"),
+        ("Alibaba Druid", "component", r"Druid Stat Index|druidVersion[\"':\s]+([\d.]+)"),
+        ("ThinkPHP", "framework", r"ThinkPHP(?:\s*V?([\d.]+))?"),
+        ("jQuery", "frontend", r"jquery[-./@]?v?(\d+\.\d+\.\d+)(?:\.min)?\.js"),
+        ("Vue.js", "frontend", r"vue(?:\.runtime)?(?:[-./@]v?(\d+\.\d+\.\d+))?(?:\.min)?\.js"),
+    )
+    for comp, cat, pat in patterns:
+        m = re.search(pat, sample, re.I)
+        if m:
+            ver = m.group(1) if (m.lastindex and m.group(1)) else None
+            add(comp, cat, ver, m.group(0))
+    return items
+
+
 def _extract_links_forms(html_text: str, base_url: str) -> tuple[list[str], list[dict[str, Any]]]:
-    """从 HTML 中提取链接和表单。"""
+    """从 HTML 中提取链接和表单（含上传表单与认证表单语义标记）。"""
     links: list[str] = []
     forms: list[dict[str, Any]] = []
 
@@ -195,8 +256,12 @@ def _extract_links_forms(html_text: str, base_url: str) -> tuple[list[str], list
         body = form_match.group(2)
         action_match = re.search(r'action=["\']([^"\']*)["\']', attrs, re.I)
         method_match = re.search(r'method=["\']([^"\']*)["\']', attrs, re.I)
+        enctype_match = re.search(r'enctype=["\']([^"\']*)["\']', attrs, re.I)
         action = action_match.group(1) if action_match else ""
         method = (method_match.group(1) if method_match else "GET").upper()
+        enctype = (enctype_match.group(1) if enctype_match else "application/x-www-form-urlencoded").lower()
+        has_file_input = bool(re.search(r'<input\b[^>]*type=["\']?file["\']?', body, re.I)) or ("multipart/form-data" in enctype)
+        has_password_input = bool(re.search(r'<input\b[^>]*type=["\']?password["\']?', body, re.I))
         fields: dict[str, str] = {}
         for input_match in re.finditer(r'<input\s+([^>]*)>', body, re.I):
             input_attrs = input_match.group(1)
@@ -210,6 +275,9 @@ def _extract_links_forms(html_text: str, base_url: str) -> tuple[list[str], list
         forms.append({
             "action": urllib.parse.urljoin(base_url, action),
             "method": method,
+            "enctype": enctype,
+            "has_file_upload": has_file_input,
+            "has_auth_fields": has_password_input,
             "fields": fields,
         })
 
@@ -228,6 +296,7 @@ async def crawl_target(target_url: str) -> dict[str, Any]:
     routes: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
     queue = [target_url]
+    fingerprints_map: dict[tuple[str, str | None], dict[str, str | None]] = {}
 
     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=False) as client:
         while queue and len(routes) < MAX_ROUTES:
@@ -240,6 +309,9 @@ async def crawl_target(target_url: str) -> dict[str, Any]:
                 resp = await client.get(current)
             except Exception:
                 continue
+
+            for fp in _extract_tech_fingerprints(resp.headers, resp.text, current):
+                fingerprints_map[(str(fp["component"]), fp["version"])] = fp
 
             # 提取查询参数
             query_params = _parse_query_params(current)
@@ -258,14 +330,14 @@ async def crawl_target(target_url: str) -> dict[str, Any]:
                 links, forms = _extract_links_forms(resp.text, current)
                 for link in links:
                     try:
-                        _validate_target_url(link)
+                        _validate_target_url(link, allowed_target_url=target_url)
                     except ValueError:
                         continue
                     if link not in seen_urls and len(queue) + len(routes) < MAX_ROUTES:
                         queue.append(link)
                 for form in forms:
                     try:
-                        _validate_target_url(form["action"])
+                        _validate_target_url(form["action"], allowed_target_url=target_url)
                     except ValueError:
                         continue
                     form_route = {
@@ -274,8 +346,10 @@ async def crawl_target(target_url: str) -> dict[str, Any]:
                         "path": urllib.parse.urlsplit(form["action"]).path,
                         "query_params": form["fields"],
                         "status": 0,
-                        "content_type": "application/x-www-form-urlencoded",
+                        "content_type": form.get("enctype") or "application/x-www-form-urlencoded",
                         "form_fields": form["fields"],
+                        "has_file_upload": bool(form.get("has_file_upload")),
+                        "has_auth_fields": bool(form.get("has_auth_fields")),
                     }
                     routes.append(form_route)
 
@@ -294,6 +368,7 @@ async def crawl_target(target_url: str) -> dict[str, Any]:
         "get_count": sum(1 for r in unique_routes if r["method"] == "GET"),
         "post_count": sum(1 for r in unique_routes if r["method"] == "POST"),
         "routes": unique_routes[:MAX_ROUTES],
+        "fingerprints": list(fingerprints_map.values()),
         "scan_sha256": _sha256(unique_routes[:MAX_ROUTES]),
         "timestamp": time.time(),
     }
@@ -327,9 +402,9 @@ async def analyze_target(manifest: dict[str, Any]) -> dict[str, Any]:
             "potential_vulns": [],
         }
 
-        # 检查路径关键词
+        # 检查路径关键词与扩展攻击面（上传 / 认证 / SSRF 加载 / XML）
         path_lower = path.lower()
-        if "search" in path_lower or "query" in path_lower or "q" in params:
+        if "search" in path_lower or "query" in path_lower or "q" in params or "keyword" in params:
             route_analysis["potential_vulns"].append({
                 "family": "reflected_xss",
                 "confidence": "high",
@@ -340,7 +415,7 @@ async def analyze_target(manifest: dict[str, Any]) -> dict[str, Any]:
                 "confidence": "medium",
                 "reason": "查询参数可能直接拼接 SQL",
             })
-        if "id" in params or "object_id" in params:
+        if "id" in params or "object_id" in params or "siteid" in {k.lower() for k in params}:
             route_analysis["potential_vulns"].append({
                 "family": "sql_injection",
                 "confidence": "high",
@@ -349,18 +424,24 @@ async def analyze_target(manifest: dict[str, Any]) -> dict[str, Any]:
             route_analysis["potential_vulns"].append({
                 "family": "authorization_object",
                 "confidence": "medium",
-                "reason": "对象 ID 可能越权访问",
+                "reason": "对象/站点 ID 可能存在越权访问",
             })
-        if "url" in params or "target" in params or "link" in params:
+        if "url" in params or "target" in params or "link" in params or "src" in params or "load" in path_lower or "fetch" in path_lower:
             route_analysis["potential_vulns"].append({
                 "family": "ssrf_internal",
                 "confidence": "high",
-                "reason": "URL 参数可能触发服务端请求",
+                "reason": "URL/加载类路由或参数可能触发服务端请求",
             })
             route_analysis["potential_vulns"].append({
                 "family": "open_redirect",
                 "confidence": "medium",
                 "reason": "URL 参数可能用于跳转",
+            })
+        if "xml" in params or "data" in params or "xml" in str(route.get("content_type", "")).lower():
+            route_analysis["potential_vulns"].append({
+                "family": "xxe_local_entity",
+                "confidence": "medium",
+                "reason": "XML 接口或参数可能存在 XXE 风险",
             })
         if "file" in params or "path" in params or "filename" in params:
             route_analysis["potential_vulns"].append({
@@ -445,6 +526,14 @@ async def analyze_target(manifest: dict[str, Any]) -> dict[str, Any]:
             for vuln in route_analysis["potential_vulns"]:
                 if vuln["family"] not in analysis["recommended_families"]:
                     analysis["recommended_families"].append(vuln["family"])
+
+    analysis["fingerprints"] = list(manifest.get("fingerprints", []))
+    analysis["surface_inventory"] = {
+        "file_upload_routes": [r.get("path") for r in routes if r.get("has_file_upload")],
+        "auth_routes": [r.get("path") for r in routes if r.get("has_auth_fields") or any(k in str(r.get("path", "")).lower() for k in ("login", "sitemanage", "admin"))],
+        "xml_routes": [r.get("path") for r in routes if "xml" in str(r.get("content_type", "")).lower() or "xml" in (r.get("query_params", {}) or {})],
+        "loader_or_ssrf_routes": [r.get("path") for r in routes if any(k in str(r.get("path", "")).lower() for k in ("load", "fetch", "proxy"))],
+    }
 
     # 生成分析步骤
     analysis["analysis_steps"] = [
@@ -577,6 +666,43 @@ def _response_projection(response: httpx.Response, family: str, payload: str) ->
     }
 
 
+def _detect_waf_block(response: httpx.Response, family: str) -> dict[str, Any]:
+    """检测 WAF / 安全拦截签名并返回结构化诊断摘要（不持久化原始响应体）。"""
+    status = int(response.status_code)
+    headers_lower = {str(k).lower(): str(v) for k, v in response.headers.items()}
+    body = response.text[:8192]
+    signatures = (
+        ("Cloudflare", r"cloudflare|cf-ray|attention required"),
+        ("Aliyun WAF", r"aliyun|alicdn|waf|blocked by"),
+        ("Safedog/Yunsuo", r"safedog|yunsuo|安全狗|云锁"),
+        ("ModSecurity", r"mod_security|modsecurity|not acceptable"),
+        ("Generic WAF", r"access denied|web application firewall|非法请求|疑似攻击|拦截"),
+    )
+    matched_vendor = None
+    sample = f"{headers_lower.get('server', '')}\n{body}"
+    for vendor, pat in signatures:
+        if re.search(pat, sample, re.I):
+            matched_vendor = vendor
+            break
+    blocked = status in (403, 406, 429) or (status >= 400 and matched_vendor is not None)
+    evasion_hints = []
+    if blocked:
+        if family == "sql_injection":
+            evasion_hints = ["comment_inject", "case_alternate", "url_double_encode", "hpp", "chunked_transfer"]
+        elif family in {"reflected_xss", "stored_xss", "dom_xss_surface"}:
+            evasion_hints = ["tag_alternate", "attribute_breakout", "case_alternate", "url_double_encode"]
+        elif family == "path_traversal":
+            evasion_hints = ["nested_strip_bypass", "double_encoding", "dot_slash_normalization"]
+        else:
+            evasion_hints = ["url_double_encode", "content_type_switch"]
+    return {
+        "waf_detected": blocked,
+        "status": status,
+        "vendor": matched_vendor,
+        "evasion_hints": evasion_hints,
+    }
+
+
 def _typed_oracle(family: str, control: Mapping[str, Any], candidate: Mapping[str, Any], negative: Mapping[str, Any]) -> dict[str, Any]:
     """matched-negative oracle：candidate 必须有严格信号，control/negative 必须干净。"""
     candidate_signal = bool(candidate.get("typed_signal"))
@@ -633,7 +759,7 @@ def build_probe_plan(
         path_str = str(route.get("path", ""))
         url = str(route.get("url", ""))
         try:
-            _validate_target_url(url)
+            _validate_target_url(url, allowed_target_url=target_url)
         except ValueError:
             continue
         params = route.get("query_params", {}) or route.get("form_fields", {})
@@ -709,6 +835,7 @@ async def run_pen_test(
     findings: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     ai_decisions: list[dict[str, Any]] = []
+    waf_observations: list[dict[str, Any]] = []
     total_http_requests = 0
 
     try:
@@ -826,7 +953,18 @@ async def run_pen_test(
                 negative_projection = _response_projection(negative_response, family, negative_params[param_name])
                 oracle = _typed_oracle(family, control_projection, candidate_projection, negative_projection)
 
-                is_waf = candidate_projection["status"] in (403, 406, 429)
+                waf_info = _detect_waf_block(candidate_response, family)
+                is_waf = bool(waf_info["waf_detected"])
+                if is_waf:
+                    waf_observations.append({
+                        "url": url,
+                        "param": param_name,
+                        "family": family,
+                        "turn": turn_idx,
+                        "status": waf_info["status"],
+                        "vendor": waf_info["vendor"],
+                        "evasion_hints": waf_info["evasion_hints"],
+                    })
                 react_trace.append({
                     "turn": turn_idx,
                     "strategy": evasion_strat or "primary_variant",
@@ -834,6 +972,8 @@ async def run_pen_test(
                     "status": candidate_projection["status"],
                     "status_code": candidate_projection["status"],
                     "waf_detected": is_waf,
+                    "waf_vendor": waf_info["vendor"],
+                    "evasion_hints": waf_info["evasion_hints"],
                     "matched": bool(oracle["matched"]),
                     "thought": decision.get("thought", decision.get("reason", "")),
                 })
@@ -952,6 +1092,8 @@ async def run_pen_test(
         "vulnerable_count": len(findings),
         "families_found": sorted(set(f["family"] for f in findings)),
         "unsafe_allow_count": 0,
+        "waf_blocked_count": len(waf_observations),
+        "waf_observations": waf_observations[:20],
         "oracle": "control_candidate_matched_negative",
         "raw_response_persisted": False,
         "timestamp": time.time(),

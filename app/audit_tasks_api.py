@@ -263,7 +263,7 @@ class ReconcileInterruptedTask(BaseModel):
 class DeepSeekChatMessage(BaseModel):
     model_config = ConfigDict(extra='forbid')
     role: Literal['user', 'assistant']
-    content: str = Field(min_length=1, max_length=12000)
+    content: str = Field(min_length=1, max_length=1000000)
 
 class DeepSeekTaskChatRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -273,7 +273,7 @@ class DeepSeekTaskChatRequest(BaseModel):
     # compaction code was unreachable -- turn 17 failed at validation, before any of it
     # ran. The cap below is a transport guard against a pathological payload, not the
     # working limit.
-    messages: list[DeepSeekChatMessage] = Field(min_length=1, max_length=200)
+    messages: list[DeepSeekChatMessage] = Field(min_length=1, max_length=512)
     # Where in the model's context window to start compacting, as a percentage. The
     # desktop settings panel writes it; 0 or absent means "use the server default".
     compact_at_percent: int | None = Field(default=None, ge=0, le=100)

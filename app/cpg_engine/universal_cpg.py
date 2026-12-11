@@ -10,16 +10,29 @@ from __future__ import annotations
 
 import logging
 import re
+import sys as _sys
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+_ROOT_FOR_EMBEDDED = str(Path(__file__).resolve().parents[2])
+if _ROOT_FOR_EMBEDDED not in _sys.path:
+    _sys.path.insert(0, _ROOT_FOR_EMBEDDED)
+
 import tree_sitter
-import tree_sitter_go
-import tree_sitter_java
-import tree_sitter_javascript
-import tree_sitter_python
-import tree_sitter_typescript
+
+def _opt_import(name: str):
+    try:
+        return __import__(name)
+    except ImportError:
+        return None
+
+tree_sitter_go = _opt_import("tree_sitter_go")
+tree_sitter_java = _opt_import("tree_sitter_java")
+tree_sitter_javascript = _opt_import("tree_sitter_javascript")
+tree_sitter_php = _opt_import("tree_sitter_php")
+tree_sitter_python = _opt_import("tree_sitter_python")
+tree_sitter_typescript = _opt_import("tree_sitter_typescript")
 
 from app.cpg_engine.ast_dataflow import CPGEdge, CPGGraph, CPGNode, NodeType
 from app.cpg_engine.logic_rules import VulnerabilityFinding, VulnerabilitySeverity
@@ -32,6 +45,7 @@ class SupportedLanguage(str, Enum):
     PYTHON = "python"
     GO = "go"
     JAVA = "java"
+    PHP = "php"
     TYPESCRIPT = "typescript"
     JAVASCRIPT = "javascript"
     UNKNOWN = "unknown"
@@ -39,13 +53,19 @@ class SupportedLanguage(str, Enum):
 
 # ── Tree-sitter Language Bindings ───────────────────────────
 
-LANG_GRAMMARS = {
-    SupportedLanguage.PYTHON: tree_sitter_python.language(),
-    SupportedLanguage.GO: tree_sitter_go.language(),
-    SupportedLanguage.JAVA: tree_sitter_java.language(),
-    SupportedLanguage.JAVASCRIPT: tree_sitter_javascript.language(),
-    SupportedLanguage.TYPESCRIPT: tree_sitter_typescript.language_typescript(),
-}
+LANG_GRAMMARS = {}
+if tree_sitter_python is not None:
+    LANG_GRAMMARS[SupportedLanguage.PYTHON] = tree_sitter_python.language()
+if tree_sitter_go is not None:
+    LANG_GRAMMARS[SupportedLanguage.GO] = tree_sitter_go.language()
+if tree_sitter_java is not None:
+    LANG_GRAMMARS[SupportedLanguage.JAVA] = tree_sitter_java.language()
+if tree_sitter_php is not None:
+    LANG_GRAMMARS[SupportedLanguage.PHP] = tree_sitter_php.language_php()
+if tree_sitter_javascript is not None:
+    LANG_GRAMMARS[SupportedLanguage.JAVASCRIPT] = tree_sitter_javascript.language()
+if tree_sitter_typescript is not None:
+    LANG_GRAMMARS[SupportedLanguage.TYPESCRIPT] = tree_sitter_typescript.language_typescript()
 
 
 def detect_language(file_path: str, code_sample: str = "") -> SupportedLanguage:
@@ -53,16 +73,20 @@ def detect_language(file_path: str, code_sample: str = "") -> SupportedLanguage:
     path_lower = file_path.lower()
     if path_lower.endswith(".py"):
         return SupportedLanguage.PYTHON
+    elif path_lower.endswith(".php"):
+        return SupportedLanguage.PHP
     elif path_lower.endswith(".go"):
         return SupportedLanguage.GO
     elif path_lower.endswith(".java"):
         return SupportedLanguage.JAVA
     elif path_lower.endswith((".ts", ".tsx")):
         return SupportedLanguage.TYPESCRIPT
-    elif path_lower.endswith((".js", ".jsx", ".mjs")):
+    elif path_lower.endswith((".js", ".jsx", ".mjs", ".cjs")):
         return SupportedLanguage.JAVASCRIPT
 
     # Signature heuristics
+    if "<?php" in code_sample:
+        return SupportedLanguage.PHP
     if "package " in code_sample and "func " in code_sample:
         return SupportedLanguage.GO
     elif "public class " in code_sample or "public static void " in code_sample:
@@ -80,28 +104,41 @@ def detect_language(file_path: str, code_sample: str = "") -> SupportedLanguage:
 UNIVERSAL_PATTERNS = {
     "sources": [
         "request.get", "request.body", "request.query", "request.param", "request.form",
-        "req.query", "req.body", "req.params", "c.query", "c.postform", "c.param",
-        "r.url.query", "request.getparameter", "@requestparam", "@pathvariable",
+        "request.args", "request.json", "request.values",
+        "req.query", "req.body", "req.params", "c.query", "c.postform", "c.param", "c.bindjson",
+        "r.url.query", "r.formvalue", "request.getparameter", "@requestparam", "@pathvariable",
+        "@requestbody", "@requestheader",
+        "$_get", "$_post", "$_request", "$_cookie", "$_files", "$_server", "php://input",
         "user_input", "raw_input", "raw_param",
     ],
     "sanitizers": [
         "realpath", "abspath", "filepath.clean", "filepath.abs", "path.resolve",
         "path.normalize", "torealpath", "escape", "cleanhtml", "whitelist", "re.fullmatch",
+        "wpdb->prepare", "esc_sql", "intval", "absint", "floatval", "sanitize_text_field",
+        "sanitize_file_name", "current_user_can", "check_ajax_referer", "wp_verify_nonce",
+        "htmlspecialchars", "preparedstatement", "strconv.atoi", "path.clean",
     ],
     "decoders": [
         "unquote", "unescape", "decode", "url.queryunescape", "urldecoder.decode", "decodeuricomponent",
+        "stripslashes", "wp_unslash",
     ],
     "sinks_sql": [
         "db.query", "db.queryrow", "db.exec", "db.execute", "repo.save", "db.raw", "db.where",
         "entitymanager", "jdbctemplate", "prisma.query", "db.deduct", "db.update",
+        "wpdb->query", "wpdb->get_results", "wpdb->get_var", "wpdb->get_row", "mysqli_query",
+        "pdo->query", "cursor.execute", "createquery", "createnativequery", "statement.execute",
     ],
     "sinks_file": [
         "fileinputstream", "fileoutputstream", "filereader", "filewriter",
         "os.open", "os.readfile", "ioutil.readfile", "files.readallbytes", "files.read",
         "fs.readfilesync", "fs.readfile", "servefile", "open(",
+        "move_uploaded_file", "file_put_contents", "file_get_contents", "readfile", "send_file",
+        "update_option",
     ],
     "sinks_exec": [
         "system(", "exec(", "exec.command", "runtime.getruntime().exec", "processbuilder", "child_process",
+        "shell_exec", "passthru", "proc_open", "popen", "execsync", "spawnsync",
+        "subprocess.", "os.system", "render_template_string", "unserialize(",
     ],
     "locks": [
         "transaction", "atomic", "mutex", "mu.lock", "tx.begin", "db.begin", "begin()",
@@ -127,11 +164,11 @@ class UniversalCPGBuilder:
     # recurse into its children again (we handle them in the same flat loop).
     FUNCTION_TYPES = frozenset({
         "function_declaration",    # Go
-        "method_declaration",      # Go receiver method
-        "function_definition",     # Python / C
+        "method_declaration",      # Go receiver method / Java / PHP method
+        "function_definition",     # Python / C / PHP
+        "anonymous_function",      # PHP closure
         "arrow_function",          # JS / TS
         "method_definition",       # JS / TS class method
-        "method_declaration",      # Java   (same string, kept for clarity)
         "constructor_declaration",  # Java
         "lambda_expression",       # Java lambda
     })
@@ -143,7 +180,8 @@ class UniversalCPGBuilder:
     ASSIGN_TYPES = frozenset({
         "short_var_declaration",        # Go  :=
         "assignment_statement",         # Go  =
-        "assignment_expression",        # JS/TS/Java  =
+        "assignment_expression",        # JS/TS/Java/PHP  =
+        "augmented_assignment_expression",  # PHP .= / +=
         "assignment",                   # Python  =
         "augmented_assignment",         # Python += / -=
         "variable_declaration",         # JS/TS  var/let/const
@@ -156,6 +194,10 @@ class UniversalCPGBuilder:
         "method_invocation",      # Java
         "invocation_expression",  # C#-like
         "call",                   # Python
+        "function_call_expression",      # PHP
+        "member_call_expression",        # PHP $obj->method(...)
+        "scoped_call_expression",        # PHP Class::method(...)
+        "nullsafe_member_call_expression",  # PHP $obj?->method(...)
     })
 
     def __init__(
@@ -201,7 +243,7 @@ class UniversalCPGBuilder:
         """Find the first named identifier child of a node (function name, var name, …)."""
         for child in node.children:
             if child.type in ("identifier", "property_identifier", "name", "field_identifier",
-                              "simple_identifier", "type_identifier"):
+                              "simple_identifier", "type_identifier", "variable_name"):
                 return self._text(child)
         return ""
 
@@ -772,3 +814,550 @@ class UniversalLogicAuditor:
             logger.debug(f"Framework semantics audit skipped: {err}")
 
         return findings
+
+
+_ROUTE_HINT_RE = re.compile(
+    r"(@(?:Get|Post|Put|Delete|Patch|Request)Mapping|@(?:Rest)?Controller|"
+    r"@(?:app|router|bp)\.(?:route|get|post|put|delete|patch)|"
+    r"\b(?:app|router)\.(?:get|post|put|delete|patch)\s*\(|"
+    r"\b(?:add_action|register_rest_route)\s*\()",
+    re.IGNORECASE,
+)
+_MIDDLEWARE_HINT_RE = re.compile(
+    r"(@UseGuards|@PreAuthorize|@Secured|\b(?:app|router)\.use\s*\(|"
+    r"\bmiddleware\b|\bauth(?:enticate|orize)?\b|\bguard\b|\binterceptor\b|\bpermission\b)",
+    re.IGNORECASE,
+)
+
+_PACKAGE_IMPORT_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "pyyaml": ("yaml",),
+    "pillow": ("pil",),
+    "beautifulsoup4": ("bs4",),
+    "scikit-learn": ("sklearn",),
+    "python-jose": ("jose",),
+    "pyjwt": ("jwt",),
+    "mysql-connector-python": ("mysql.connector", "mysql"),
+    "psycopg2-binary": ("psycopg2",),
+}
+
+
+def _classify_function_role(rel: str, fn_name: str, text_lines: List[str], line_num: int) -> Tuple[str, List[str]]:
+    """Classify a function into route/controller/middleware/service/dao/helper and extract decorators/routes."""
+    start_idx = max(0, line_num - 7)
+    end_idx = min(len(text_lines), line_num + 1)
+    header_window = "\n".join(text_lines[start_idx:end_idx])
+    routes = [m.group(0).strip() for m in _ROUTE_HINT_RE.finditer(header_window)]
+    rel_low = rel.replace("\\", "/").lower()
+    fn_low = fn_name.lower()
+
+    if routes or any(k in rel_low for k in ("/routes/", "/route/", "/controllers/", "/controller/", "controller.", "router.")) or any(
+        fn_low.startswith(p) for p in ("route_", "handle_", "endpoint_")
+    ):
+        role = "route" if (routes or "/route" in rel_low or "router." in rel_low) else "controller"
+        return role, list(dict.fromkeys(routes))[:4]
+    if _MIDDLEWARE_HINT_RE.search(header_window) or any(k in rel_low for k in ("middleware", "/guards/", "/filters/", "/auth/")) or any(
+        k in fn_low for k in ("middleware", "verify_auth", "require_auth", "check_auth", "guard", "authenticate", "authorize")
+    ):
+        return "middleware", []
+    if any(k in rel_low for k in ("/service", "service.")) or "service" in fn_low:
+        return "service", []
+    if any(k in rel_low for k in ("/dao", "/repo", "/repository", "/model", "dao.", "repository.")) or any(
+        k in fn_low for k in ("dao", "repo", "query", "fetch_db", "find_by", "insert_", "update_", "delete_")
+    ):
+        return "dao", []
+    return "helper", []
+
+
+def _extract_imports(text: str, lang_val: str) -> List[str]:
+    """Extract imported library/package identifiers for SCA reachability matching."""
+    imports: Set[str] = set()
+    if lang_val == "python":
+        for m in re.finditer(r"^[ \t]*(?:from[ \t]+([A-Za-z0-9_.]+)[ \t]+import|import[ \t]+([A-Za-z0-9_., \t]+))", text, re.MULTILINE):
+            if m.group(1):
+                mod = m.group(1).strip()
+                imports.add(mod.lower())
+                imports.add(mod.split(".")[0].lower())
+            elif m.group(2):
+                for part in m.group(2).split(","):
+                    mod = part.strip().split(" as ")[0].strip()
+                    if mod:
+                        imports.add(mod.lower())
+                        imports.add(mod.split(".")[0].lower())
+    elif lang_val in ("javascript", "typescript"):
+        for m in re.finditer(r"""(?:require\s*\(\s*['"]([^'"]+)['"]\s*\)|import\s+[^;'"]*?\s+from\s+['"]([^'"]+)['"]|import\s+['"]([^'"]+)['"])""", text):
+            spec = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+            if not spec or spec.startswith(".") or spec.startswith("/"):
+                continue
+            low = spec.lower()
+            imports.add(low)
+            parts = low.split("/")
+            if low.startswith("@") and len(parts) >= 2:
+                imports.add(f"{parts[0]}/{parts[1]}")
+            else:
+                imports.add(parts[0])
+    elif lang_val == "java":
+        for m in re.finditer(r"^\s*import\s+(?:static\s+)?([A-Za-z0-9_.*]+)\s*;", text, re.MULTILINE):
+            mod = m.group(1).strip().lower()
+            imports.add(mod)
+            parts = [p for p in mod.split(".") if p and p != "*"]
+            for i in range(1, len(parts) + 1):
+                imports.add(".".join(parts[:i]))
+                imports.add(parts[i - 1])
+    elif lang_val == "go":
+        for m in re.finditer(r"""import\s*\((.*?)\)|import\s+"([^"]+)\"""", text, re.DOTALL):
+            if m.group(2):
+                mod = m.group(2).strip().lower()
+                imports.add(mod)
+                imports.add(mod.split("/")[-1])
+            elif m.group(1):
+                for sm in re.finditer(r'"([^"]+)"', m.group(1)):
+                    mod = sm.group(1).strip().lower()
+                    imports.add(mod)
+                    imports.add(mod.split("/")[-1])
+    elif lang_val == "php":
+        for m in re.finditer(r"^\s*use\s+([A-Za-z0-9_\\]+)", text, re.MULTILINE):
+            mod = m.group(1).strip().lower()
+            imports.add(mod)
+            parts = [p for p in mod.split("\\") if p]
+            if parts:
+                imports.add(parts[0])
+                imports.add("/".join(parts[:2]))
+                imports.add(parts[-1])
+    return sorted(imports)[:80]
+
+
+def _pkg_matches_imports(pkg_name: str, imports: List[str]) -> bool:
+    """Match an SCA package coordinate (npm/PyPI/Maven/Go/Composer) against parsed file imports."""
+    raw = str(pkg_name or "").strip().lower()
+    if not raw or not imports:
+        return False
+    import_set = set(imports)
+    candidates: Set[str] = {raw}
+    # Handle Maven group:artifact or Composer vendor/pkg
+    if ":" in raw:
+        grp, art = raw.split(":", 1)
+        candidates.update({grp, art, f"{grp}.{art}", art.replace("-", "."), art.replace("-", "")})
+        for tok in re.split(r"[-._:]", art):
+            if len(tok) >= 4:
+                candidates.add(tok)
+    if "/" in raw and not raw.startswith("@"):
+        candidates.add(raw.split("/")[-1])
+    candidates.add(raw.replace("-", "_"))
+    candidates.add(raw.replace("_", "-"))
+    for alias in _PACKAGE_IMPORT_ALIASES.get(raw, ()):
+        candidates.add(alias)
+    # Match exact import token or dotted/slashed prefix
+    for cand in candidates:
+        if not cand:
+            continue
+        if cand in import_set:
+            return True
+        for imp in import_set:
+            if imp == cand or imp.startswith(f"{cand}.") or imp.startswith(f"{cand}/"):
+                return True
+    return False
+
+
+def analyze_sca_reachability(
+    cpg_report: Dict[str, Any], sca_findings: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Correlate Trivy/SCA dependency vulnerabilities with CPG parsed imports & cross-function paths."""
+    files_map: Dict[str, Dict[str, Any]] = cpg_report.get("files") or {}
+    all_chains: List[Dict[str, Any]] = cpg_report.get("cross_function_chains") or []
+    results: List[Dict[str, Any]] = []
+
+    for item in sca_findings or []:
+        if not isinstance(item, dict):
+            continue
+        pkg = str(item.get("pkg_name") or item.get("PkgName") or item.get("package") or "").strip()
+        vuln_id = str(item.get("vuln_id") or item.get("VulnerabilityID") or item.get("cve") or "").strip()
+        severity = str(item.get("severity") or item.get("Severity") or "UNKNOWN").upper()
+        if not pkg:
+            continue
+
+        imported_in: List[str] = []
+        active_files: List[str] = []
+        matching_chains: List[Dict[str, Any]] = []
+
+        for rel, fmeta in files_map.items():
+            imps = fmeta.get("imports") or []
+            if _pkg_matches_imports(pkg, imps):
+                imported_in.append(rel)
+                has_surface = bool(
+                    fmeta.get("cross_function_chains")
+                    or fmeta.get("findings")
+                    or (fmeta.get("sources", 0) > 0)
+                    or (fmeta.get("sinks", 0) > 0)
+                    or any(r in ("route", "controller", "middleware", "service", "dao") for r in (fmeta.get("roles") or []))
+                )
+                if has_surface:
+                    active_files.append(rel)
+
+        imported_set = set(imported_in)
+        for ch in all_chains:
+            path_files = {p.get("file") for p in (ch.get("path") or []) if isinstance(p, dict)}
+            path_files.update({ch.get("caller_file"), ch.get("callee_file")})
+            if path_files & imported_set:
+                matching_chains.append({
+                    "layer_flow": ch.get("layer_flow") or f"{ch.get('caller_function')} -> {ch.get('callee_function')}",
+                    "caller": f"{ch.get('caller_file')}:{ch.get('caller_function')}",
+                    "callee": f"{ch.get('callee_file')}:{ch.get('callee_function')}",
+                    "hops": ch.get("hops", 1),
+                })
+
+        if matching_chains or active_files:
+            reachability = "reachable"
+            rationale = (
+                f"{pkg} is imported in {len(imported_in)} file(s) and connects to "
+                f"{len(matching_chains)} cross-function chain(s) / {len(active_files)} active entry-or-sink file(s)."
+            )
+        elif imported_in:
+            reachability = "imported_only"
+            rationale = f"{pkg} is imported in {len(imported_in)} parsed file(s), but no entry-to-sink path was observed."
+        else:
+            reachability = "unreached"
+            rationale = f"{pkg} was not imported in any parsed source file ({len(files_map)} files scanned)."
+
+        results.append({
+            "pkg_name": pkg,
+            "vuln_id": vuln_id,
+            "severity": severity,
+            "installed_version": str(item.get("installed_version") or item.get("InstalledVersion") or ""),
+            "fixed_version": str(item.get("fixed_version") or item.get("FixedVersion") or ""),
+            "reachability": reachability,
+            "imported_in_files": imported_in[:20],
+            "reachable_chains": matching_chains[:10],
+            "rationale": rationale,
+        })
+    return results
+
+
+def _normalize_sca_input(raw_sca: Any) -> List[Dict[str, Any]]:
+    """Normalize either raw Trivy JSON (`Results[].Vulnerabilities`) or a flat list of SCA dicts."""
+    if isinstance(raw_sca, list):
+        return [x for x in raw_sca if isinstance(x, dict)]
+    if isinstance(raw_sca, dict):
+        if isinstance(raw_sca.get("Results"), list):
+            out: List[Dict[str, Any]] = []
+            for res in raw_sca["Results"]:
+                if not isinstance(res, dict):
+                    continue
+                for v in res.get("Vulnerabilities") or []:
+                    if isinstance(v, dict):
+                        out.append(v)
+            return out
+        if isinstance(raw_sca.get("vulnerabilities"), list):
+            return [x for x in raw_sca["vulnerabilities"] if isinstance(x, dict)]
+    return []
+
+
+def analyze_workspace_ast(
+    root_dir: str,
+    max_files: int = 36,
+    *,
+    use_cache: bool = True,
+    sca_findings: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Run incremental Tree-sitter AST/CPG analysis across a workspace.
+
+    Computes intra-file findings (UniversalLogicAuditor), architectural layer roles
+    (route/middleware/controller/service/dao), 1..4-hop cross-function BFS taint chains,
+    and optional Trivy SCA dependency reachability correlation.
+    """
+    import collections as _collections
+    import json as _json
+    import os as _os
+
+    root = Path(root_dir).resolve()
+    cache_path = root / ".bba-cpg-cache.json"
+    skip_dirs = {
+        "node_modules", ".git", "dist", "build", "out", "target", "__pycache__",
+        ".venv", "venv", "coverage", ".next", ".nuxt", "vendor", "research", "tests", "test",
+    }
+    code_exts = {".php", ".py", ".go", ".java", ".js", ".mjs", ".cjs", ".ts", ".tsx"}
+
+    files: List[Path] = []
+    for cur_root, dirs, filenames in _os.walk(root):
+        dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+        for fname in filenames:
+            if fname.startswith("."):
+                continue
+            low = fname.lower()
+            if low.startswith("test_") or ".test." in low or ".spec." in low or ".min." in low:
+                continue
+            ext = Path(fname).suffix.lower()
+            if ext in code_exts:
+                p = Path(cur_root) / fname
+                try:
+                    sz = p.stat().st_size
+                except OSError:
+                    continue
+                if 0 < sz <= 120 * 1024:
+                    files.append(p)
+            if len(files) >= 600:
+                break
+        if len(files) >= 600:
+            break
+
+    cue_re = re.compile(
+        r"(\$_GET|\$_POST|\$_REQUEST|\$_FILES|wpdb->|move_uploaded_file|update_option|"
+        r"shell_exec|unserialize|cursor\.execute|render_template_string|execSync|"
+        r"exec\.Command|db\.Query|Statement|@RequestParam|@RequestBody|@GetMapping|@PostMapping|"
+        r"@RestController|@Controller|@Service|@Repository|APIRouter|Blueprint|app\.use|router\.)",
+        re.IGNORECASE,
+    )
+    ranked_files: List[Tuple[int, Path, str, Any]] = []
+    for fpath in files:
+        try:
+            st = fpath.stat()
+            text = fpath.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        hits = len(cue_re.findall(text))
+        ranked_files.append((hits, fpath, text, st))
+    ranked_files.sort(key=lambda item: item[0], reverse=True)
+    selected = ranked_files[:max_files]
+
+    cached_files: Dict[str, Any] = {}
+    if use_cache and cache_path.is_file():
+        try:
+            raw_cache = _json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw_cache, dict) and raw_cache.get("version") == 2 and isinstance(raw_cache.get("files"), dict):
+                cached_files = raw_cache["files"]
+        except Exception:
+            cached_files = {}
+
+    languages_used: Set[str] = set()
+    func_index: Dict[str, Dict[str, Any]] = {}
+    name_to_keys: Dict[str, List[str]] = {}
+    file_results: Dict[str, Dict[str, Any]] = {}
+    new_cache_files: Dict[str, Any] = dict(cached_files)
+    cache_hits = 0
+    cache_misses = 0
+
+    for _score, fpath, text, st in selected:
+        rel = fpath.relative_to(root).as_posix()
+        lang = detect_language(rel, text)
+        if lang not in LANG_GRAMMARS:
+            continue
+        languages_used.add(lang.value)
+        mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+        size_bytes = int(st.st_size)
+
+        c_entry = cached_files.get(rel) if use_cache else None
+        if (
+            isinstance(c_entry, dict)
+            and c_entry.get("mtime_ns") == mtime_ns
+            and c_entry.get("size") == size_bytes
+            and c_entry.get("language") == lang.value
+        ):
+            cache_hits += 1
+            fn_summaries = c_entry.get("functions") or []
+            file_findings = c_entry.get("findings") or []
+            file_imports = c_entry.get("imports") or []
+            file_sources = int(c_entry.get("sources") or 0)
+            file_sinks = int(c_entry.get("sinks") or 0)
+            file_roles = list(c_entry.get("roles") or [])
+        else:
+            cache_misses += 1
+            try:
+                builder = UniversalCPGBuilder(text, file_path=rel, language=lang)
+                graph = builder.build()
+                findings = UniversalLogicAuditor.audit(graph)
+            except Exception:
+                continue
+
+            text_lines = text.splitlines()
+            fn_nodes = [n for n in graph.nodes.values() if n.node_type == NodeType.FUNCTION_DEF]
+            fn_nodes.sort(key=lambda n: n.line_num)
+            nodes_sorted = sorted(graph.nodes.values(), key=lambda n: n.line_num)
+
+            fn_summaries = []
+            roles_seen: Set[str] = set()
+            for idx, fn_node in enumerate(fn_nodes):
+                fn_name = (fn_node.var_defs[0] if fn_node.var_defs else "") or f"fn_{fn_node.line_num}"
+                ast_obj = getattr(fn_node, "ast_node", None)
+                if ast_obj is not None and getattr(ast_obj, "end_point", None) is not None:
+                    end_line = int(ast_obj.end_point[0]) + 1
+                    body_nodes = [n for n in nodes_sorted if fn_node.line_num <= n.line_num <= end_line]
+                else:
+                    next_line = fn_nodes[idx + 1].line_num if idx + 1 < len(fn_nodes) else 10**9
+                    body_nodes = [n for n in nodes_sorted if fn_node.line_num <= n.line_num < next_line]
+                role, routes = _classify_function_role(rel, fn_name, text_lines, fn_node.line_num)
+                roles_seen.add(role)
+                has_src = any(n.node_type == NodeType.SOURCE_INPUT for n in body_nodes)
+                sinks = [n.raw_code for n in body_nodes if n.node_type == NodeType.SINK_OPERATION]
+                sanitizers = [n.raw_code for n in body_nodes if n.node_type == NodeType.SANITIZER_CALL]
+                calls: List[str] = []
+                for n in body_nodes:
+                    calls.extend(n.calls)
+                func_key = f"{rel}::{fn_name}@{fn_node.line_num}"
+                fn_summaries.append({
+                    "key": func_key,
+                    "function": fn_name,
+                    "file": rel,
+                    "line": fn_node.line_num,
+                    "role": role,
+                    "routes": routes,
+                    "has_source": has_src,
+                    "sinks": sinks[:5],
+                    "sanitizers": sanitizers[:5],
+                    "calls": list(dict.fromkeys(calls))[:24],
+                })
+
+            file_findings = [
+                {
+                    "rule_id": f.rule_id,
+                    "rule_name": f.rule_name,
+                    "severity": f.severity.value if hasattr(f.severity, "value") else str(f.severity),
+                    "line": f.line_number,
+                    "statement": f.vulnerable_statement[:220],
+                    "reason": f.root_cause_explanation[:260],
+                }
+                for f in findings
+            ]
+            file_imports = _extract_imports(text, lang.value)
+            file_sources = len(graph.source_nodes)
+            file_sinks = len(graph.sink_nodes)
+            file_roles = sorted(roles_seen)
+
+            new_cache_files[rel] = {
+                "mtime_ns": mtime_ns,
+                "size": size_bytes,
+                "language": lang.value,
+                "sources": file_sources,
+                "sinks": file_sinks,
+                "roles": file_roles,
+                "imports": file_imports,
+                "findings": file_findings,
+                "functions": fn_summaries,
+            }
+
+        for fn_summary in fn_summaries:
+            func_key = fn_summary["key"]
+            func_index[func_key] = fn_summary
+            name_to_keys.setdefault(fn_summary["function"], []).append(func_key)
+
+        file_results[rel] = {
+            "language": lang.value,
+            "roles": file_roles,
+            "imports": file_imports,
+            "sources": file_sources,
+            "sinks": file_sinks,
+            "findings": file_findings,
+            "cross_function_chains": [],
+        }
+
+    if use_cache and (cache_misses > 0 or not cache_path.is_file()):
+        try:
+            cache_path.write_text(
+                _json.dumps({"version": 2, "files": new_cache_files}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    # Multi-hop (up to 4 hops) BFS cross-function & architectural-layer taint linking
+    max_hops = 4
+    cross_chains: List[Dict[str, Any]] = []
+    seen_chains: Set[Tuple[str, str, str, str, int]] = set()
+
+    for caller_key, caller in func_index.items():
+        if not caller["has_source"] and caller.get("role") not in ("route", "controller"):
+            continue
+        if caller.get("sanitizers"):
+            continue
+        queue = _collections.deque([([caller_key], 0)])
+        while queue:
+            path_keys, depth = queue.popleft()
+            if depth >= max_hops:
+                continue
+            cur = func_index[path_keys[-1]]
+            for callee_name in cur.get("calls") or []:
+                for callee_key in name_to_keys.get(callee_name, []):
+                    if callee_key in path_keys:
+                        continue
+                    callee = func_index[callee_key]
+                    if callee.get("sanitizers"):
+                        continue
+                    next_path = path_keys + [callee_key]
+                    next_depth = depth + 1
+                    if callee.get("sinks"):
+                        sig = (caller["file"], caller["function"], callee["file"], callee["function"], next_depth)
+                        if sig not in seen_chains:
+                            seen_chains.add(sig)
+                            path_nodes = [
+                                {
+                                    "file": func_index[k]["file"],
+                                    "function": func_index[k]["function"],
+                                    "line": func_index[k]["line"],
+                                    "role": func_index[k].get("role", "helper"),
+                                }
+                                for k in next_path
+                            ]
+                            chain: Dict[str, Any] = {
+                                "caller_file": caller["file"],
+                                "caller_function": caller["function"],
+                                "caller_line": caller["line"],
+                                "callee_file": callee["file"],
+                                "callee_function": callee["function"],
+                                "callee_line": callee["line"],
+                                "hops": next_depth,
+                                "path": path_nodes,
+                                "layer_flow": " -> ".join(p["role"] for p in path_nodes),
+                                "sinks": callee["sinks"],
+                                "missing_sanitizer": True,
+                            }
+                            if next_depth == 2:
+                                chain["via_function"] = func_index[next_path[1]]["function"]
+                            cross_chains.append(chain)
+                            touched_files = {p["file"] for p in path_nodes}
+                            for tf in touched_files:
+                                if tf in file_results:
+                                    file_results[tf]["cross_function_chains"].append(chain)
+                    if next_depth < max_hops:
+                        queue.append((next_path, next_depth))
+
+    report: Dict[str, Any] = {
+        "ok": True,
+        "files_parsed": len(file_results),
+        "languages_used": sorted(languages_used),
+        "cache_stats": {
+            "enabled": bool(use_cache),
+            "hits": cache_hits,
+            "misses": cache_misses,
+        },
+        "cross_function_chains": cross_chains[:50],
+        "files": file_results,
+    }
+    if sca_findings is not None:
+        report["sca_reachability"] = analyze_sca_reachability(report, _normalize_sca_input(sca_findings))
+    return report
+
+
+if __name__ == "__main__":
+    import argparse as _argparse
+    import json as _json
+    import sys as _sys
+
+    parser = _argparse.ArgumentParser(description="Universal AST/CPG & SCA Reachability analyzer")
+    parser.add_argument("target", nargs="?", default=".", help="Workspace directory to analyze")
+    parser.add_argument("max_files", nargs="?", type=int, default=36, help="Maximum ranked files to parse")
+    parser.add_argument("--no-cache", action="store_true", help="Disable incremental .bba-cpg-cache.json cache")
+    parser.add_argument("--sca-json", default="", help="Path to Trivy SCA JSON report (or '-' for stdin)")
+    args = parser.parse_args(_sys.argv[1:])
+
+    sca_payload: Optional[List[Dict[str, Any]]] = None
+    if args.sca_json:
+        if args.sca_json == "-":
+            sca_payload = _json.loads(_sys.stdin.read() or "[]")
+        else:
+            sca_payload = _json.loads(Path(args.sca_json).read_text(encoding="utf-8", errors="replace"))
+
+    result = analyze_workspace_ast(
+        args.target,
+        args.max_files,
+        use_cache=not args.no_cache,
+        sca_findings=sca_payload,
+    )
+    _sys.stdout.write(_json.dumps(result, ensure_ascii=False))

@@ -814,3 +814,5 @@ def test_task_chat_projects_plan_contract_failure_and_same_turn_tool_state(clien
     assert '没有执行新工具' in SYSTEM_PROMPT
     assert '不推测模型原始输出哪里格式错误' in SYSTEM_PROMPT
     assert 'PRIVATE_INVALID_PLAN' not in sent_context
+
+

@@ -2057,8 +2057,8 @@ class AuditTaskStore:
                 not sha.fullmatch(request.get('request_sha256', '')) or
                 not sha.fullmatch(request.get('task_context_sha256', '')) or
                 request.get('model') != 'DeepSeek-V4-Flash-0731' or
-                type(request.get('message_count')) is not int or not 1 <= request['message_count'] <= 16 or
-                type(request.get('request_chars')) is not int or not 1 <= request['request_chars'] <= 32000):
+                type(request.get('message_count')) is not int or not 1 <= request['message_count'] <= 512 or
+                type(request.get('request_chars')) is not int or not 1 <= request['request_chars'] <= 4000000):
             raise TaskError('invalid_deepseek_chat_request_receipt')
         try:
             if str(uuid.UUID(request['turn_id'])) != request['turn_id']:
@@ -2102,8 +2102,8 @@ class AuditTaskStore:
                 receipt.get('model') != 'DeepSeek-V4-Flash-0731' or
                 not isinstance(receipt.get('response_id'), str) or not 1 <= len(receipt['response_id']) <= 256 or
                 not isinstance(receipt.get('finish_reason'), str) or len(receipt['finish_reason']) > 32 or
-                type(receipt.get('message_count')) is not int or not 1 <= receipt['message_count'] <= 16 or
-                type(receipt.get('response_chars')) is not int or not 1 <= receipt['response_chars'] <= 32000 or
+                type(receipt.get('message_count')) is not int or not 1 <= receipt['message_count'] <= 512 or
+                type(receipt.get('response_chars')) is not int or not 1 <= receipt['response_chars'] <= 1000000 or
                 receipt.get('tools_offered') is not False or receipt.get('tool_calls_received') is not False or
                 receipt.get('execution_authority') is not False or receipt.get('finding_authority') is not False):
             raise TaskError('invalid_deepseek_chat_receipt')
@@ -2174,8 +2174,8 @@ class AuditTaskStore:
                 any(not sha.fullmatch(request.get(key, '')) for key in
                     ('request_sha256', 'task_context_sha256')) or
                 request.get('model') != 'DeepSeek-V4-Flash-0731' or
-                type(request.get('message_count')) is not int or not 1 <= request['message_count'] <= 16 or
-                type(request.get('request_chars')) is not int or not 1 <= request['request_chars'] <= 32000):
+                type(request.get('message_count')) is not int or not 1 <= request['message_count'] <= 512 or
+                type(request.get('request_chars')) is not int or not 1 <= request['request_chars'] <= 4000000):
             raise TaskError('invalid_deepseek_agent_plan_request')
         try:
             if str(uuid.UUID(request['turn_id'])) != request['turn_id']:
@@ -2240,8 +2240,8 @@ class AuditTaskStore:
                 receipt.get('provider') not in {'loopback_8861', 'public_gateway'} or receipt.get('model') != 'DeepSeek-V4-Flash-0731' or
                 not isinstance(receipt.get('response_id'), str) or not 1 <= len(receipt['response_id']) <= 256 or
                 not isinstance(receipt.get('finish_reason'), str) or len(receipt['finish_reason']) > 32 or
-                type(receipt.get('message_count')) is not int or not 1 <= receipt['message_count'] <= 16 or
-                type(receipt.get('output_chars')) is not int or not 1 <= receipt['output_chars'] <= 32000 or
+                type(receipt.get('message_count')) is not int or not 1 <= receipt['message_count'] <= 512 or
+                type(receipt.get('output_chars')) is not int or not 1 <= receipt['output_chars'] <= 1000000 or
                 not valid_decision or not valid_tool or not valid_arguments or not valid_resolution or
                 receipt.get('execution_authority') is not False or receipt.get('finding_authority') is not False):
             raise TaskError('invalid_deepseek_agent_plan_receipt')

@@ -22,7 +22,7 @@ from .http_history_projection import (
     http_history_projection_receipt_sha256, project_task_http_history,
 )
 from .deepseek_task_chat import (
-    ENDPOINT, MODEL_ID, MAX_RESPONSE_BYTES, MAX_RESPONSE_CHARS,
+    CHAT_TIMEOUT_SECONDS, ENDPOINT, MODEL_ID, MAX_RESPONSE_BYTES, MAX_RESPONSE_CHARS,
     _NoRedirect, _require_local_task, build_task_context, normalize_messages,
     repository_context_instruction,
 )
@@ -212,7 +212,7 @@ def _post(body, opener=None, *, allowed_tools=READ_ONLY_TOOLS, binding=None):
     request = urllib.request.Request(binding.endpoint, data=encoded, method="POST", headers=binding.headers())
     open_request = opener or build_direct_opener().open
     try:
-        with open_request(request, timeout=90) as response:
+        with open_request(request, timeout=CHAT_TIMEOUT_SECONDS) as response:
             if getattr(response, "status", 200) != 200:
                 raise DeepSeekPlanError("deepseek_http_error", failure=failure_metadata(
                     bridge_http_status=getattr(response, "status", None)))
