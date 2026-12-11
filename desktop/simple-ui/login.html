@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Blackbox Analyze · 管理版登录</title>
+  <link rel="stylesheet" href="login.css">
+  <script src="login.js" defer></script>
+</head>
+<body>
+  <header class="login-titlebar" id="titlebar">
+    <div class="login-titlebar-left">
+      <span class="login-brand-icon" aria-hidden="true">
+        <img src="assets/rongji-mark.png" alt="榕基软件">
+      </span>
+      <span class="login-titlebar-text">Blackbox Analyze</span>
+      <span class="edition-pill">管理版</span>
+    </div>
+    <div class="login-titlebar-buttons">
+      <button id="win-min" type="button" aria-label="最小化" title="最小化">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>
+      </button>
+      <button id="win-max" type="button" aria-label="最大化" title="最大化">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1"/></svg>
+      </button>
+      <button id="win-close" type="button" class="win-close" aria-label="关闭" title="关闭">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="login-stage">
+    <section class="login-shell" aria-label="管理版终端登录">
+      <aside class="login-hero">
+        <div class="hero-brand">
+          <img src="assets/rongji-mark.png" alt="榕基软件">
+          <span>榕基软件</span>
+        </div>
+        <p class="hero-eyebrow">BLACKBOX ANALYZE · MANAGED EDITION</p>
+        <h1 class="hero-title">安全调查工作台</h1>
+        <p class="hero-tagline">洞见黑盒，让真相浮现。</p>
+      </aside>
+
+      <div class="login-card">
+        <div class="login-card-head">
+          <h2>账号登录</h2>
+        </div>
+
+        <div id="server-announcement" class="notice-banner info" hidden></div>
+        <div id="login-notice" class="notice-banner warn" hidden></div>
+        <div id="login-error" class="notice-banner error" role="alert" hidden></div>
+
+        <form id="login-form" class="login-form" novalidate>
+          <div class="form-field">
+            <label for="server-url-input">验证地址</label>
+            <div class="server-url-row">
+              <input id="server-url-input" type="text" placeholder="192.168.166.8:8900" autocomplete="off" spellcheck="false" required>
+              <button id="server-ping-btn" type="button" class="ghost-btn">测试连接</button>
+            </div>
+            <div class="server-inline-status">
+              <span id="server-dot" class="status-dot" data-state="checking"></span>
+              <span id="server-status-text" class="server-status-text">等待连接检测</span>
+            </div>
+            <p class="field-hint" id="server-lock-hint" hidden>验证地址已锁定，不可修改。</p>
+          </div>
+
+          <div class="form-field">
+            <label for="login-username">账号</label>
+            <input id="login-username" type="text" placeholder="输入账号" autocomplete="username" spellcheck="false" required>
+          </div>
+
+          <div class="form-field">
+            <label for="login-password">密码</label>
+            <div class="password-wrap">
+              <input id="login-password" type="password" placeholder="输入密码" autocomplete="current-password" required>
+              <button id="toggle-password" type="button" class="eye-btn" aria-label="显示密码" aria-pressed="false" title="显示/隐藏密码">
+                <svg class="eye-ico eye-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg class="eye-ico eye-off" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+              </button>
+            </div>
+            <p id="capslock-hint" class="field-hint warn-text" hidden>提示：当前大写锁定（Caps Lock）已开启</p>
+          </div>
+
+          <label class="remember-row">
+            <input id="login-remember" type="checkbox" checked>
+            <span>记住密码</span>
+          </label>
+
+          <button id="login-submit" type="submit" class="primary-btn">
+            <span id="login-submit-text">登录</span>
+          </button>
+        </form>
+
+        <form id="force-pwd-form" class="login-form" novalidate hidden>
+          <p class="field-hint">首次登录需修改初始密码，完成后将自动进入工作台。</p>
+          <div class="form-field">
+            <label for="fp-new-password">新密码（至少 6 位）</label>
+            <input id="fp-new-password" type="password" placeholder="输入新密码" autocomplete="new-password" minlength="6" required>
+          </div>
+          <div class="form-field">
+            <label for="fp-confirm-password">确认新密码</label>
+            <input id="fp-confirm-password" type="password" placeholder="再次输入新密码" autocomplete="new-password" minlength="6" required>
+          </div>
+          <button id="fp-submit" type="submit" class="primary-btn">确认修改并进入工作台</button>
+          <button id="fp-cancel" type="button" class="ghost-btn">返回重新登录</button>
+        </form>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -40,6 +40,35 @@ description: Web 资产测绘与攻击面发现：梳理目标页面、外链脚
 `,
   },
   {
+    slug: 'cve-intel-lookup',
+    name: 'cve-intel-lookup',
+    description: '离线全量 NVD/KEV + 联网实时 CVE 情报检索与验证流程（覆盖 WordPress 第三方插件、中间件、系统组件与开源依赖）。',
+    defaultEnabled: true,
+    content: `---
+name: cve-intel-lookup
+description: 离线全量 NVD/KEV + 联网实时 CVE 情报检索与验证流程（覆盖 WordPress 第三方插件、中间件、系统组件与开源依赖）。
+---
+
+# CVE 情报检索与漏洞验证工作流
+
+## 核心原则
+禁止仅因核心组件（如 \`wordpress\`）模板未命中就断定"无已知 CVE"——WordPress / 现代 Web 应用大量漏洞位于**第三方插件、主题、前端库或外部组件**。必须依次执行"指纹提取 → 全量离线检索 → 联网实时补充 → 无害化/只读验证"。
+
+## 执行步骤
+1. **自动提取技术栈与插件版本**：
+   - 将抓取到的响应头、HTML 正文、路径探测结果（含 \`readme.txt\` / \`?ver=\`）传给 \`bba_vuln_intel(action="fingerprint", observation=...)\`。
+   - 对 WordPress 目标，关注 HTML 中的 \`/wp-content/plugins/<slug>/?ver=X.Y.Z\`、\`/wp-content/themes/<slug>/?ver=X.Y.Z\` 及 \`<meta name="generator">\`。
+2. **全量离线 NVD + CISA KEV 检索**：
+   - 若仅需内置模板与默认口令，使用 \`bba_vuln_intel(action="plan", component_id=..., version=...)\`（也会同时附带 NVD/KEV 命中）。
+   - **针对 WordPress 第三方插件、主题或任意软件**：调用 \`bba_vuln_intel(action="search", product="<slug>", version="<ver>", ecosystem="wordpress-plugin")\`，或用 \`query\` 全文检索关键词/CVE 编号（支持 FTS5 与数字段版本区间比对，识别 \`match="affected"\`）。
+3. **联网实时补全**：
+   - 当离线库未覆盖最新披露或需要核对官网公告时，调用 \`bba_vuln_intel(action="online_search", product="<slug>", version="<ver>", ecosystem="wordpress-plugin")\`（或传 \`cve_id\` / \`query\` / \`npm\`/\`pypi\`/\`packagist\` 等生态），实时查询 WPVulnerability API / NVD API 2.0 / OSV.dev，不接触目标本身。
+4. **验证与报告边界**：
+   - 版本匹配（\`match="affected"\`）或 CISA KEV 标记仅代表**已知影响版本的线索**，不能直接作为已利用结论。
+   - 有内置模板的组件可调用 \`bba_vuln_confirm\` 跑无害化验证；其余 CVE 需通过只读探针或受权测试确认可达性与真实条件后，再调用 \`bba_record_finding\` 写入证据面板。
+`,
+  },
+  {
     slug: 'bizlogic-idor-race',
     name: 'bizlogic-idor-race',
     description: '业务逻辑与越权审计（IDOR / 并发竞态 / 流程绕过）：联动双账号隔离检测与并发重放工具验证真实逻辑缺陷。',
@@ -253,9 +282,9 @@ bba_pentest  action=ip_recon  target_url=<目标>
 
 ### 第 2 步：端口扫描
 \`\`\`
-bba_pentest  action=port_scan  host=<主机名>  ports=[...]
+bba_pentest  action=port_scan  host=<主机名或真实IP>  ports=[...]
 \`\`\`
-扫描前自动做 fake-ip 检测 + 对照端口 12345 自检，不通过就抛 \`scan_environment_invalid\`。返回带 \`resolution\` 和 \`control_probe\` 作为证据。
+扫描前自动做 fake-ip 检测 + 对照端口 12345 自检；若本地 DNS 返回 fake-ip 会自动走 DoH 拿真实 IP，并在 L4 TUN 代理拦截时切换 L7 实测核验（\`scan_mode=l7_proxy_verified\`）。仅在直接传入纯 \`198.18.x.x\` fake-ip 字面量且无法定位真实目标时抛 \`scan_environment_invalid\`。返回带 \`resolution\` 和 \`control_probe\` 作为证据。
 
 \`open_ports[].service_hint\` 只是按端口号猜的名字。真指纹看 \`probe_results[].reachable\` / \`product\` / \`banner\`。
 
@@ -348,7 +377,7 @@ bba_pentest  action=playbook  target_url=<目标>  dns_pins=[...]  host=<主机>
 ## 什么时候停下问用户
 
 - 没给目标 → 问，不要猜
-- 出现 \`scan_environment_invalid\` → 说明是 fake-ip，问是否关代理重跑
+- 出现 \`scan_environment_invalid\` → 若误传了 \`198.18.x.x\` fake-ip 字面量则改传真实域名或真实 IP；否则确认代理或 DoH 状态
 - 要跑 \`bba_pen_test action=run\` → 明确告诉用户这会发攻击载荷，确认后再跑
 - 需要凭据但没给 → 问，不要编
 - 用户要的能力本项目没有 → 直说没有，不要用相近工具假装

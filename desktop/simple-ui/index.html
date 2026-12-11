@@ -24,19 +24,19 @@
   <script src="project-picker.js" defer></script>
   <script src="extensions-settings.js" defer></script>
   <script src="ssh-env-picker.js" defer></script>
+  <script src="edition-auth.js" defer></script>
 </head>
 <body>
     <!-- Frameless window: this strip is the drag handle and the only place the OS
        window controls live. -webkit-app-region makes it behave like a title bar. -->
   <div class="titlebar" id="titlebar">
     <div class="titlebar-left">
-      <span class="titlebar-brand" aria-hidden="true"><svg class="ico" viewBox="0 0 16 16"><path d="M8 2 13.2 5v6L8 14 2.8 11V5L8 2Z"/><path d="M2.8 5 8 8l5.2-3M8 8v6"/></svg></span>
       <button id="sidebar-toggle" type="button" class="titlebar-icon-btn" aria-label="切换侧边栏" aria-expanded="true" title="切换侧边栏 (Ctrl+B)"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg></button>
       <button id="titlebar-back" type="button" class="titlebar-icon-btn" aria-label="后退" title="后退" disabled><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 8H4M7.5 4.5 4 8l3.5 3.5"/></svg></button>
       <button id="titlebar-forward" type="button" class="titlebar-icon-btn" aria-label="前进" title="前进" disabled><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8H12M8.5 4.5 12 8l-3.5 3.5"/></svg></button>
       <button id="titlebar-search" type="button" class="titlebar-icon-btn" aria-label="搜索会话" title="搜索会话 (Ctrl+Shift+F)"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/></svg></button>
     </div>
-    <span class="titlebar-label" id="titlebar-label">Blackbox Analyze / 调查工作台</span>
+    <span class="titlebar-label visually-hidden" id="titlebar-label">Blackbox Analyze / 调查工作台</span>
     <div class="titlebar-actions">
       <div class="task-picker" id="task-picker">
         <button type="button" id="task-picker-toggle" class="task-picker-toggle"
@@ -55,15 +55,22 @@
           </div>
         </div>
       </div>
-      <button id="surface-toggle" class="titlebar-icon-btn surface-toggle" type="button" aria-controls="investigation-surface" aria-expanded="false" aria-label="打开调查面板" title="打开调查面板（Ctrl+Shift+E）"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><rect x="2.5" y="3.5" width="15" height="13" rx="2.4" stroke="currentColor" stroke-width="1.75"/><path d="M13.2 3.5v13" stroke="currentColor" stroke-width="1.75"/></svg></button>
     </div>
     <div class="titlebar-buttons">
-      <button id="win-min" type="button" aria-label="最小化" title="最小化"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg></button>
-      <button id="win-max" type="button" aria-label="最大化" title="最大化"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1"/></svg></button>
+      <button id="win-min" type="button" aria-label="最小化" title="最小化"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button>
+      <button id="win-max" type="button" aria-label="最大化" title="最大化"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="5.1" width="7.4" height="7.4" rx="1.2"/><path d="M5.6 5.1V4.2a1.2 1.2 0 0 1 1.2-1.2h5a1.2 1.2 0 0 1 1.2 1.2v5a1.2 1.2 0 0 1-1.2 1.2h-.9"/></svg></button>
       <button id="win-close" type="button" class="win-close" aria-label="关闭" title="关闭"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
   </div>
 <aside class="sidebar">
+    <div class="sidebar-brand-lockup" aria-label="RJ-AI BLV 智能业务逻辑漏洞自主认知挖掘平台">
+      <img src="assets/rongji-mark.png" alt="榕基软件" class="conv-brand-mark">
+      <span class="conv-brand-sep" aria-hidden="true"></span>
+      <div class="conv-brand-text">
+        <strong>RJ-AI BLV</strong>
+        <span>智能业务逻辑漏洞自主认知挖掘平台</span>
+      </div>
+    </div>
     <button id="sidebar-new-session" class="sidebar-new-session" type="button"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5.3v5.4M5.3 8h5.4"/></svg>新会话</button>
 
 
@@ -90,24 +97,104 @@
     <nav class="task-pagination" aria-label="调查任务分页"><button id="tasks-prev" type="button" disabled>上一页</button><button id="tasks-next" type="button" disabled>下一页</button></nav>
     <div class="sidebar-footer">
       <button id="settings-gear" type="button" class="settings-gear" aria-label="设置" title="设置"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.3"/><path d="M8 1.6v1.7M8 12.7v1.7M1.6 8h1.7M12.7 8h1.7M3.5 3.5l1.2 1.2M11.3 11.3l1.2 1.2M12.5 3.5l-1.2 1.2M4.7 11.3l-1.2 1.2"/></svg><span>设置</span></button>
+      <div class="sidebar-edition-row">
+        <span id="edition-badge-pill" class="edition-badge-pill" data-edition="personal">个人版</span>
+        <span id="app-version-pill" class="app-version-pill" title="当前版本号" data-app-version>v—</span>
+      </div>
     </div>
   </aside>
 
   <main class="conversation">
+    <header class="conv-topbar">
+      <div class="conv-topbar-actions">
+        <div class="conv-more-wrap">
+          <button id="conv-more-btn" type="button" class="conv-icon-btn" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多操作">
+            <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor" stroke="none"><circle cx="8" cy="3.2" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="8" cy="12.8" r="1.2"/></svg>
+          </button>
+          <div id="conv-more-menu" class="conv-more-menu" role="menu" hidden>
+            <button type="button" class="conv-more-item" data-conv-action="new-session" role="menuitem">新建会话</button>
+            <button type="button" class="conv-more-item" data-conv-action="evidence" role="menuitem">查看漏洞证据</button>
+            <button type="button" class="conv-more-item" data-conv-action="browser" role="menuitem">打开侧边浏览器</button>
+            <button type="button" class="conv-more-item" data-conv-action="export" role="menuitem">导出对话 (.md)</button>
+            <button type="button" class="conv-more-item" data-conv-action="open-transcripts" role="menuitem">打开对话归档目录</button>
+            <button type="button" class="conv-more-item" data-conv-action="settings" role="menuitem">打开设置</button>
+          </div>
+        </div>
+        <div class="conv-overview-wrap">
+          <button id="conv-trace-btn" type="button" class="conv-icon-btn" aria-haspopup="menu" aria-expanded="false" aria-label="工作台概览" title="工作台概览">
+            <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="3.2" width="13.6" height="13.6" rx="2.4"/><path d="M6.4 7.4h7.2M6.4 10.2h7.2M6.4 13h4.6"/></svg>
+          </button>
+          <div id="conv-overview-menu" class="conv-overview-menu" role="menu" hidden>
+            <div class="conv-overview-head">
+              <span>Overview</span>
+            </div>
+            <button type="button" class="conv-overview-item" data-overview-action="evidence" role="menuitem">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h7l3 3v8H3z"/><path d="M10 2.5v3h3M5.5 8.5h5M5.5 11h3.5"/></svg>
+              <span>漏洞证据</span>
+              <span id="overview-evidence-count" class="conv-overview-pill" hidden>0</span>
+            </button>
+            <button type="button" class="conv-overview-item" data-overview-action="trace" role="menuitem">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6.5"/></svg>
+              <span>调查轨迹</span>
+            </button>
+            <button type="button" class="conv-overview-item" data-overview-action="browser" role="menuitem">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.8"/><path d="M2 6h12"/></svg>
+              <span>安全浏览器</span>
+            </button>
+            <button type="button" class="conv-overview-item" data-overview-action="raw" role="menuitem">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.5 2.5 8l3 3.5M10.5 4.5l3 3.5-3 3.5"/></svg>
+              <span>原始数据</span>
+            </button>
+            <button type="button" class="conv-overview-item" data-overview-action="plugins" role="menuitem">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.2a1.4 1.4 0 1 1 2.8 0v1h2.8v2.8h1a1.4 1.4 0 1 1 0 2.8h-1v2.8H3.4V4.2h2.8z"/></svg>
+              <span>插件与 MCP</span>
+              <span class="conv-overview-chevron" aria-hidden="true">›</span>
+            </button>
+            <div class="conv-overview-divider"></div>
+            <button type="button" class="conv-overview-item conv-overview-stat" data-overview-action="tasks" role="menuitem">
+              <span>后台任务</span>
+              <span id="overview-tasks-count" class="conv-overview-pill">0</span>
+            </button>
+            <button type="button" class="conv-overview-item conv-overview-stat" data-overview-action="goals" role="menuitem">
+              <span>持久目标 (/goal)</span>
+              <span id="overview-goals-count" class="conv-overview-pill">0</span>
+            </button>
+          </div>
+        </div>
+        <button id="surface-toggle" class="conv-icon-btn surface-toggle" type="button" aria-controls="investigation-surface" aria-expanded="false" aria-label="打开调查面板" title="打开调查面板（Ctrl+Shift+E）">
+          <svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><rect class="surface-toggle-fill" x="12.8" y="3.5" width="4.4" height="13" rx="1.2" fill="currentColor"/><rect x="2.8" y="3.5" width="14.4" height="13" rx="2.4" stroke="currentColor" stroke-width="1.65"/><path d="M12.8 3.5v13" stroke="currentColor" stroke-width="1.65"/></svg>
+        </button>
+      </div>
+    </header>
     <span class="state visually-hidden" id="dsh-state" role="status"><i></i>尚未连接</span>
     <button id="stop-run" type="button" hidden title="停止内核进程；下次需重新连接">停止运行</button>
     <div class="conversation-body" id="transcript" aria-live="polite">
       <section class="intro" id="intro">
         <div class="intro-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none">
-            <path d="M12 2.8 20 7.4v9.2L12 21.2 4 16.6V7.4L12 2.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
-            <path d="M12 12.2 20 7.4M12 12.2 4 7.4M12 12.2v9" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" opacity="0.85"/>
-            <circle cx="12" cy="12.2" r="2.1" fill="currentColor"/>
-          </svg>
+          <img src="assets/rongji-logo-vertical.png" alt="榕基软件 RONGJI" class="intro-logo-vertical">
         </div>
         <p class="eyebrow">BLACKBOX ANALYZE</p>
         <h1 id="intro-title">洞见黑盒，让真相浮现。</h1>
-        <p class="lead">于无声处观链路，从细微处见因果。</p>
+        <p class="lead">支持全量 CVE 情报检索、应用层注入实测、侧边浏览器交互验证与业务逻辑越权审计。</p>
+        <div class="starter-row" aria-label="常用调查提示词">
+          <button type="button" class="starter" data-starter="0">
+            <strong>帮我渗透 xxxxx 网站</strong>
+            <small>自动侦察暴露面、端口服务、业务接口越权与 SQLi / XSS 等高危漏洞。</small>
+          </button>
+          <button type="button" class="starter" data-starter="1">
+            <strong>帮我分析这套框架 xxxx 有没有 CVE 漏洞</strong>
+            <small>识别组件与插件版本，检索 41 万+ 离线库与在线最新 CVE 情报。</small>
+          </button>
+          <button type="button" class="starter" data-starter="2">
+            <strong>帮我逆向分析这款软件</strong>
+            <small>结合反编译与白盒代码审计，定位硬编码密钥、危险调用与认证绕过。</small>
+          </button>
+          <button type="button" class="starter" data-starter="3">
+            <strong>帮我用侧边浏览器排查越权 / 竞态</strong>
+            <small>驱动右侧安全浏览器登录填表、实测双账号越权与并发重放，导出 PDF 报告。</small>
+          </button>
+        </div>
+        <p class="intro-tips">提示：输入 <code>/</code> 可选用 <code>/goal</code>（持久化目标）、<code>/plan</code>、<code>/compact</code>；输入 <code>@</code> 或点击左下角 <code>+</code> 可附加文件、截图或当前浏览器页面。</p>
       </section>
     </div>
     <nav id="turn-minimap" class="turn-minimap" aria-label="对话定位导航" hidden></nav>
@@ -141,6 +228,7 @@
       <select id="new-workspace-select" aria-describedby="new-workspace-hint"><option value="">未选择</option></select>
       <span id="new-workspace-hint">选择工作区后会切换内核运行目录，不会自动移动已有任务。</span>
     </div>
+    <div id="goal-dock" class="goal-dock" hidden aria-label="当前目标"></div>
     <div id="queue-dock" class="queue-dock" hidden aria-label="排队消息"></div>
     <form class="composer" id="composer">
       <label class="visually-hidden" for="prompt">描述你的调查目标</label>
@@ -218,7 +306,6 @@
   <section class="surface" id="investigation-surface" aria-label="调查现场" hidden>
     <header class="surface-header">
       <div><strong>调查现场</strong><span class="state" id="panel-context">新对话</span></div>
-      <button id="panel-close" class="icon-button" type="button" aria-label="收起调查面板" title="收起调查面板"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </header>
     <nav class="panel-tabs" id="panel-tabs" role="tablist" aria-label="调查视图">
       <button type="button" role="tab" data-tab="evidence" aria-selected="true">证据 <span id="evidence-badge" class="tab-count evidence" hidden></span></button>
@@ -241,12 +328,18 @@
         <div class="quick-actions">
           <button type="button" id="quick-trace">查看轨迹</button>
           <button type="button" id="quick-raw">查看原始数据</button>
+          <button type="button" id="overview-export-conversation">导出对话 (.md)</button>
+          <button type="button" id="overview-open-transcripts">打开对话目录</button>
         </div>
       </div>
 
       <div id="trace-panel" class="panel-view" hidden>
         <div class="panel-toolbar">
           <div><strong>调查轨迹</strong><p class="muted" id="trace-summary">0 条</p></div>
+          <div class="quick-actions" style="margin:0;gap:6px;">
+            <button type="button" id="export-conversation-btn" class="ghost-button" title="复制并导出当前对话与工具轨迹（供其他 AI 分析）">导出对话</button>
+            <button type="button" id="open-transcripts-btn" class="ghost-button" title="打开明文可读对话目录 readable-transcripts">打开目录</button>
+          </div>
           <div class="segmented" id="trace-filters" role="group" aria-label="筛选轨迹">
             <button type="button" data-filter="all" aria-pressed="true">全部</button>
             <button type="button" data-filter="tool" aria-pressed="false">工具</button>
@@ -356,6 +449,7 @@
        挤在 300px 的侧栏里每一项都要折叠，找东西比改东西还费劲。
        ============================================================ -->
   <div id="settings-page" class="settings-page" hidden role="dialog" aria-modal="true" aria-label="设置">
+    <div class="settings-dialog">
     <aside class="settings-nav" aria-label="设置分区">
       <div class="settings-nav-head">
         <strong>设置</strong>
@@ -365,26 +459,6 @@
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" rx="1.5"/><path d="M5.5 6.5h5M5.5 9.5h3"/></svg>
           <span>模型</span>
         </button>
-        <button type="button" class="settings-nav-item" data-section="mcp">
-          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="8" r="1.8"/><circle cx="12" cy="4.2" r="1.8"/><circle cx="12" cy="11.8" r="1.8"/><path d="M5.7 7.2l4.6-2.2M5.7 8.8l4.6 2.2"/></svg>
-          <span>MCP 服务</span>
-          <span class="nav-count" id="nav-count-mcp" hidden>0</span>
-        </button>
-        <button type="button" class="settings-nav-item" data-section="skills">
-          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 9.7 6l4 .5-2.9 2.7.7 4-3.5-2-3.5 2 .7-4-2.9-2.7 4-.5Z"/></svg>
-          <span>Skills 技能</span>
-          <span class="nav-count" id="nav-count-skills" hidden>0</span>
-        </button>
-        <button type="button" class="settings-nav-item" data-section="re-plugins">
-          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5h5v3h2.2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H10.5v2.5h-5v-2.5H3.3a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1h2.2Z"/></svg>
-          <span>插件</span>
-          <span class="nav-count" id="nav-count-re" hidden>0</span>
-        </button>
-        <button type="button" class="settings-nav-item" data-section="ssh">
-          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M4.8 6.4 7 8.2 4.8 10M8.4 10h2.8"/></svg>
-          <span>SSH 远程登录</span>
-          <span class="nav-count" id="nav-count-ssh" hidden>0</span>
-        </button>
         <button type="button" class="settings-nav-item" data-section="conversation">
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h7M3 11.5h9"/></svg>
           <span>通用</span>
@@ -393,46 +467,87 @@
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1"/></svg>
           <span>外观与字体</span>
         </button>
+        <button type="button" id="settings-nav-rlhf" class="settings-nav-item" data-section="rlhf" hidden>
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v4M5 4l3 2 3-2M3 9.5h10M4.5 13h7"/></svg>
+          <span>RLHF 训练台</span>
+        </button>
+        <details class="settings-nav-advanced" id="settings-nav-advanced">
+          <summary class="settings-nav-advanced-toggle">
+            <span>高级设置</span>
+            <svg class="ico settings-nav-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 6.5 8 9l2.5-2.5"/></svg>
+          </summary>
+          <div class="settings-nav-advanced-items">
+            <button type="button" class="settings-nav-item" data-section="mcp">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="8" r="1.8"/><circle cx="12" cy="4.2" r="1.8"/><circle cx="12" cy="11.8" r="1.8"/><path d="M5.7 7.2l4.6-2.2M5.7 8.8l4.6 2.2"/></svg>
+              <span>MCP 服务</span>
+              <span class="nav-count" id="nav-count-mcp" hidden>0</span>
+            </button>
+            <button type="button" class="settings-nav-item" data-section="skills">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 9.7 6l4 .5-2.9 2.7.7 4-3.5-2-3.5 2 .7-4-2.9-2.7 4-.5Z"/></svg>
+              <span>Skills 技能</span>
+              <span class="nav-count" id="nav-count-skills" hidden>0</span>
+            </button>
+            <button type="button" class="settings-nav-item" data-section="re-plugins">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5h5v3h2.2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H10.5v2.5h-5v-2.5H3.3a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1h2.2Z"/></svg>
+              <span>插件</span>
+              <span class="nav-count" id="nav-count-re" hidden>0</span>
+            </button>
+            <button type="button" class="settings-nav-item" data-section="probe">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2"/></svg>
+              <span>Docker 探针</span>
+            </button>
+            <button type="button" class="settings-nav-item" data-section="ssh">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M4.8 6.4 7 8.2 4.8 10M8.4 10h2.8"/></svg>
+              <span>SSH 远程登录</span>
+              <span class="nav-count" id="nav-count-ssh" hidden>0</span>
+            </button>
+          </div>
+        </details>
       </nav>
+      <div class="settings-nav-foot" id="settings-back-wrap">
+        <button id="settings-back-btn" type="button" class="settings-nav-back" title="返回工作台（Esc）">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 8H4M7.5 4.5 4 8l3.5 3.5"/></svg>
+          <span>返回工作台</span>
+        </button>
+        <button id="settings-account-card" type="button" class="settings-nav-item settings-account-card" data-section="account" title="查看账号与版本，或退出登录">
+          <span id="settings-account-avatar" class="settings-account-avatar" aria-hidden="true">个</span>
+          <span class="settings-account-meta">
+            <strong id="settings-account-name">本地个人版</strong>
+            <small id="settings-account-sub"><span data-app-version>v—</span> · 独立模式</small>
+          </span>
+        </button>
+      </div>
     </aside>
 
     <div class="settings-main">
-      <button type="button" id="settings-close" class="icon-button settings-close-top" aria-label="关闭设置" title="关闭设置（Esc）">
-        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-      </button>
+      <div class="settings-topbar">
+        <button type="button" id="settings-close" class="settings-close-x" aria-label="关闭设置" title="关闭设置（Esc）">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
       <div class="settings-scroll">
 
         <!-- ---------- 模型 ---------- -->
         <section class="settings-section" data-section="model">
           <header class="settings-section-head">
             <h2>模型</h2>
-            <p class="muted">支持任意 OpenAI 兼容接口；自动检测模型列表仅限本机回环地址，远程地址请直接填写模型名称。</p>
+            <p class="muted">填写模型服务地址与 API 密钥，保存后即可使用。</p>
           </header>
 
-          <div class="settings-card-title">
-            <span class="role-badge role-brain">大脑</span>
-            <strong>主推理模型</strong>
-          </div>
+          <p id="managed-model-notice" class="muted settings-hint" hidden></p>
           <div class="settings-card">
             <div class="settings-field">
               <label for="model-url">服务地址</label>
-              <input id="model-url" type="url" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">
-            </div>
-
-            <div class="settings-field">
-              <div class="settings-field-label">
-                <span>快捷预设</span>
-                <span class="muted">点一下填入地址</span>
-              </div>
-              <div id="model-presets" class="preset-grid" aria-label="本机连接预设"></div>
+              <input id="model-url" type="text" placeholder="例如 http://127.0.0.1:8861/v1 或 https://api.example.com/v1" autocomplete="off" spellcheck="false">
             </div>
 
             <div class="settings-field">
               <label for="model-name">模型名称</label>
               <div class="settings-inline">
-                <input id="model-name" type="text" placeholder="模型 ID" maxlength="200" autocomplete="off" spellcheck="false">
-                <button type="button" id="model-detect" class="ghost-button">检测本机模型</button>
+                <select id="model-name" class="settings-select" aria-label="模型名称"></select>
+                <button type="button" id="model-detect" class="ghost-button">刷新模型</button>
               </div>
+              <input id="model-name-custom" class="settings-custom-model" type="text" placeholder="输入自定义模型 ID" maxlength="200" autocomplete="off" spellcheck="false" hidden>
               <div id="model-options" class="model-options" role="list" hidden></div>
             </div>
 
@@ -440,7 +555,7 @@
               <label for="model-key">API 密钥</label>
               <input id="model-key" type="password" placeholder="留空以保留已保存的密钥" maxlength="2500" autocomplete="new-password">
               <div class="settings-key-row">
-                <p class="muted settings-hint" id="key-status" role="status">随「保存设置」一并保存在 Windows 凭据管理器中。</p>
+                <p class="muted settings-hint" id="key-status" role="status">随「保存设置」一并保存在系统凭据管理器中。</p>
                 <button type="button" id="key-delete" class="text-danger-button">清除密钥</button>
               </div>
             </div>
@@ -450,38 +565,6 @@
             <button type="button" id="settings-save" class="primary-button">保存设置</button>
             <span id="settings-status" role="status" class="muted"></span>
           </footer>
-
-          <details class="settings-advanced">
-            <summary>
-              <span class="role-badge role-cerebellum">小脑</span>
-              <strong>辅助研判模型（可选）</strong>
-            </summary>
-            <div class="settings-card">
-              <div class="settings-field">
-                <label for="cerebellum-url">服务地址</label>
-                <input id="cerebellum-url" type="url" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">
-              </div>
-
-              <div class="settings-field">
-                <label for="cerebellum-model">模型名称</label>
-                <div class="settings-inline">
-                  <input id="cerebellum-model" type="text" placeholder="Qwen3.8" maxlength="200" autocomplete="off" spellcheck="false">
-                  <button type="button" id="cerebellum-detect" class="ghost-button">检测本机模型</button>
-                </div>
-                <div id="cerebellum-options" class="model-options" role="list" hidden></div>
-              </div>
-
-              <div class="settings-field">
-                <label for="cerebellum-key">API 密钥（可选）</label>
-                <input id="cerebellum-key" type="password" placeholder="留空则保留已保存密钥，或自动复用主模型密钥" maxlength="2500" autocomplete="new-password">
-              </div>
-            </div>
-
-            <footer class="settings-section-foot">
-              <button type="button" id="cerebellum-save" class="ghost-button">保存辅助模型</button>
-              <span id="cerebellum-status" role="status" class="muted"></span>
-            </footer>
-          </details>
         </section>
 
         <!-- ---------- MCP 服务 ---------- -->
@@ -680,6 +763,45 @@
           </form>
 
           <div id="re-plugins-list" class="ext-card-list" aria-live="polite"></div>
+        </section>
+
+        <!-- ---------- Docker 探针 ---------- -->
+        <section class="settings-section" data-section="probe" hidden>
+          <header class="settings-section-head settings-section-head-row">
+            <div>
+              <h2>Docker 探针</h2>
+              <p class="muted">外置 Docker 探针 Worker（httpx + nuclei + trivy + nmap + sqlmap + hydra）的连接地址。留空则使用默认 <code>http://127.0.0.1:8910</code>。</p>
+            </div>
+            <div class="settings-head-actions">
+              <button type="button" id="probe-test" class="ghost-button">测试连通性</button>
+            </div>
+          </header>
+
+          <div class="settings-card">
+            <div class="settings-field">
+              <label for="probe-url">探针地址</label>
+              <input id="probe-url" type="text" placeholder="例如 http://127.0.0.1:8910 或 http://10.0.0.15:8910" autocomplete="off" spellcheck="false">
+              <p class="muted settings-hint">本机 Docker 探针通常是 <code>http://127.0.0.1:8910</code>；局域网共享填宿主机 IP。</p>
+            </div>
+
+            <div class="settings-field">
+              <label for="probe-token">Bearer Token（可选）</label>
+              <input id="probe-token" type="password" placeholder="留空表示探针免鉴权" maxlength="500" autocomplete="new-password">
+              <p class="muted settings-hint">对应探针容器的 <code>BBA_PROBE_TOKEN</code>；本机部署通常留空。</p>
+            </div>
+
+            <div class="settings-field">
+              <label for="probe-oob-domain">共享 OOB 回调域名（可选）</label>
+              <input id="probe-oob-domain" type="text" placeholder="例如 oob.corp.local，留空表示禁用" maxlength="180" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+
+          <div id="probe-test-result" class="settings-card" hidden></div>
+
+          <footer class="settings-section-foot">
+            <button type="button" id="probe-save" class="primary-button">保存探针设置</button>
+            <span id="probe-status" role="status" class="muted"></span>
+          </footer>
         </section>
 
         <!-- ---------- SSH 远程登录 ---------- -->
@@ -901,7 +1023,91 @@
           </div>
         </section>
 
+        <!-- ---------- 账号与版本 ---------- -->
+        <section class="settings-section" data-section="account" hidden>
+          <header class="settings-section-head">
+            <h2>账号与版本</h2>
+            <p class="muted">查看当前程序发行版本（个人版 / 管理版）、授权账号信息及功能权限。</p>
+          </header>
+
+          <div class="settings-card">
+            <div class="settings-field">
+              <strong id="account-edition-title">个人版（本地独立版）</strong>
+              <p id="account-edition-desc" class="muted settings-hint">当前程序为本地独立个人版，无需控制端登录即可使用全部本地功能。</p>
+              <p class="muted settings-hint" style="margin-top:6px;">客户端版本：<code id="account-version-code" data-app-version>v—</code></p>
+            </div>
+          </div>
+
+          <div id="update-card" class="settings-card" hidden>
+            <div class="settings-field">
+              <strong>自动更新</strong>
+              <p id="update-state-text" class="muted settings-hint">正在检查更新…</p>
+              <div id="update-progress-wrap" class="update-progress-wrap" hidden>
+                <div id="update-progress-bar" class="update-progress-bar" style="width:0%"></div>
+              </div>
+              <div class="settings-inline" style="margin-top:10px;">
+                <button type="button" id="update-check-btn" class="ghost-button">立即检查更新</button>
+                <button type="button" id="update-install-btn" class="primary-button" hidden>重启并安装</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="account-managed-details" class="settings-card" hidden>
+            <div class="account-meta-grid">
+              <div><span class="muted">当前登录账号</span><strong id="account-username">—</strong></div>
+              <div><span class="muted">控制端地址</span><strong id="account-server-url">—</strong></div>
+              <div><span class="muted">账号有效期</span><strong id="account-expires-at">—</strong></div>
+              <div><span class="muted">控制端公告</span><strong id="account-announcement">—</strong></div>
+              <div><span class="muted">今日模型配额</span><strong id="account-usage">—</strong></div>
+              <div><span class="muted">测试范围策略</span><strong id="account-scope-summary">—</strong></div>
+            </div>
+            <div class="settings-field" style="margin-top:12px;">
+              <label>管理员分配的功能权限</label>
+              <div id="account-permissions-list" class="account-perms-wrap"></div>
+            </div>
+            <form id="account-change-pwd-form" class="ext-form-card" style="margin-top:14px;padding:12px;border:1px solid var(--line,#e2e8f0);border-radius:8px;">
+              <strong style="display:block;margin-bottom:8px;">修改登录密码</strong>
+              <div class="ext-form-grid">
+                <div class="settings-field">
+                  <label for="acct-old-pwd">当前密码</label>
+                  <input id="acct-old-pwd" type="password" autocomplete="current-password" required>
+                </div>
+                <div class="settings-field">
+                  <label for="acct-new-pwd">新密码（至少 6 位）</label>
+                  <input id="acct-new-pwd" type="password" minlength="6" autocomplete="new-password" required>
+                </div>
+              </div>
+              <div class="ext-form-actions" style="margin-top:8px;">
+                <button type="submit" class="ghost-button">更新密码</button>
+                <span id="acct-pwd-status" class="muted" role="status"></span>
+              </div>
+            </form>
+            <div class="ext-form-actions" style="margin-top:14px;">
+              <button type="button" id="account-logout-btn" class="danger-button">退出登录（返回登录页）</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ---------- RLHF 训练台（仅个人版） ---------- -->
+        <section class="settings-section" data-section="rlhf" hidden>
+          <header class="settings-section-head">
+            <h2>RLHF / 蒸馏训练台</h2>
+            <p class="muted">内置 DPO / RLHF 标注、确定性 RLVR 校验与 DeepSeek → Qwen3.8-27B 蒸馏数据导出工作台（仅个人版可用）。</p>
+          </header>
+          <div class="settings-card">
+            <div class="settings-field">
+              <strong>BlackBoxAnalyze Alignment Studio</strong>
+              <p class="muted settings-hint">点击下方按钮自动拉起内嵌训练服务（<code>127.0.0.1:8870</code>）并打开独立标注窗口，关闭主程序时自动回收。</p>
+              <div class="ext-form-actions" style="margin-top:12px;">
+                <button type="button" id="rlhf-studio-btn" class="primary-button">打开 RLHF 训练台</button>
+              </div>
+              <p id="rlhf-studio-status" class="muted settings-hint" role="status" style="margin-top:8px;"></p>
+            </div>
+          </div>
+        </section>
+
       </div>
+    </div>
     </div>
   </div>
 

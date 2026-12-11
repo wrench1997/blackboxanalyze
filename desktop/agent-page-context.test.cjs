@@ -29,8 +29,8 @@ test('page context drops oldest complete turns to respect message and size limit
   }
   messages.push({role: 'user', content: 'current request'});
   const result = appendAgentPageContext(messages, context);
-  assert.ok(result.length <= 16);
-  assert.ok(result.reduce((sum, row) => sum + row.content.length, 0) <= 32000);
+  assert.ok(result.length <= 512);
+  assert.ok(result.reduce((sum, row) => sum + row.content.length, 0) <= 4000000);
   assert.equal(result[0].role, 'user');
   assert.equal(result.at(-3).content, 'current request');
   assert.equal(result.at(-1).role, 'user');

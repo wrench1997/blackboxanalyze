@@ -198,18 +198,30 @@ function buildPassiveWebScope({
   const target = parsedHttpUrl(targetUrl);
   const origin = canonicalOrigin(target.origin);
   const targetHost=target.hostname.replace(/^\[|\]$/g,'').toLowerCase();
-  if(targetHost==='localhost'||targetHost.endsWith('.localhost'))
+  // Loopback is governed by the same explicit acknowledgement as RFC1918, not by a separate
+  // outright ban.
+  //
+  // The old rule refused every loopback target unconditionally, which made a local test target
+  // impossible to point the panel at even after the operator had said "yes, this one is mine".
+  // That asymmetry was the bug: 10.0.0.5 was reachable with `allowPrivateNetwork: true` and
+  // 127.0.0.1 was not, though both are "a host the operator owns and named".
+  //
+  // The acknowledgement is still required. Without it, a target that resolves to 127.0.0.1 is
+  // refused exactly as before, so the gate has not been widened for a caller that did not ask.
+  if((targetHost==='localhost'||targetHost.endsWith('.localhost'))&&allowPrivateNetwork!==true)
     throw new Error('authorized_web_loopback_target_forbidden');
   const reference = validateAuthorizationReference(authorizationReference);
   if (typeof allowPrivateNetwork !== 'boolean') throw new Error('authorized_web_scope_invalid');
   if (typeof scopeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(scopeId)) throw new Error('authorized_web_scope_invalid');
   const pins = normalizePins(dnsPins, { allowPrivateNetwork });
   const literalHost = target.hostname.replace(/^\[|\]$/g, '');
-  if(net.isIP(literalHost)&&isLoopbackAddress(literalHost))
+  if(net.isIP(literalHost)&&isLoopbackAddress(literalHost)&&allowPrivateNetwork!==true)
     throw new Error('authorized_web_loopback_target_forbidden');
   if (net.isIP(literalHost) && (pins.length !== 1 || pins[0] !== literalHost))
     throw new Error('authorized_web_ip_literal_pin_mismatch');
-  if(pins.some(isLoopbackAddress)&&!targetHost.endsWith('.test'))
+  // A `.test` hostname is the fixture convention and needs no acknowledgement. Anything else
+  // that pins to loopback needs the same explicit flag as a private address.
+  if(pins.some(isLoopbackAddress)&&allowPrivateNetwork!==true&&!targetHost.endsWith('.test'))
     throw new Error('authorized_web_loopback_pin_forbidden');
   if (target.search) {
     for (const [name] of new URLSearchParams(target.search)) {

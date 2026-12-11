@@ -120,3 +120,14 @@ test('built app.asar matches the current source for critical entry points when s
     assert.deepEqual(packaged, source, `built app.asar is stale or altered at ${file}`);
   }
 });
+
+test('Windows NSIS installer configuration includes safe overwrite hooks and MAX_PATH pruning', () => {
+  assert.equal(packageJson.build?.nsis?.include, 'build/installer.nsh');
+  const nsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 'utf8');
+  for (const macro of ['customCheckAppRunning', 'customRemoveFiles', 'customUnInstallCheck']) {
+    assert.ok(nsh.includes(macro), `build/installer.nsh must define ${macro}`);
+  }
+  const afterPack = fs.readFileSync(path.join(root, 'build', 'after-pack.cjs'), 'utf8');
+  assert.ok(afterPack.includes('pruneLongDevtoolsDocs'), 'after-pack.cjs must prune long DevTools doc paths');
+  assert.ok(afterPack.includes('assertSafeRelativePaths'), 'after-pack.cjs must guard relative path length');
+});

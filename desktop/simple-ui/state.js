@@ -12,7 +12,7 @@
     target: '',
     model: '',
     statusText: '未连接',
-    cerebellum: 'Qwen3.8',
+    cerebellum: 'RJ_Model',
     cerebellumState: 'configured',
     cerebellumModels: [],
     kernel: '',
@@ -23,7 +23,7 @@
     const raw = String(name || '').trim();
     if (!raw) return fallback;
     if (/deepseek/i.test(raw)) return 'DeepSeek';
-    if (/qwen/i.test(raw)) return 'Qwen3.8';
+    if (/rj[_-]?model|qwen/i.test(raw)) return 'RJ_Model';
     return raw.length > 22 ? raw.slice(0, 20) + '…' : raw;
   }
 
@@ -43,12 +43,12 @@
     if (ask) ask.querySelector('em').textContent = state.busy ? '处理中' : hasConversation && state.connected ? '可以开始' : '等待开始';
 
     const brainLabel = shortModel(state.model, 'DeepSeek');
-    const cerebellumLabel = shortModel(state.cerebellum, 'Qwen3.8');
+    const cerebellumLabel = shortModel(state.cerebellum, 'RJ_Model');
 
     const pill = $('dual-brain-pill');
     if (pill) {
       pill.dataset.state = state.connected ? (state.busy ? 'busy' : 'connected') : 'offline';
-      pill.title = `推理大脑：${state.model || '未配置'}（${state.statusText || (state.connected ? '已连接' : '未连接')}）\n研判小脑：${state.cerebellum || 'Qwen3.8'}\n点击打开模型设置`;
+      pill.title = `AI 模型：${state.model || '未配置'}（${state.statusText || (state.connected ? '已连接' : '未连接')}）\n点击打开模型设置`;
     }
     const brainEl = $('dual-brain-name');
     if (brainEl) brainEl.textContent = brainLabel;
@@ -61,7 +61,7 @@
       const labelEl = composerPill.querySelector('.brain-pill-text');
       if (labelEl) {
         labelEl.textContent = state.connected
-          ? `${brainLabel} · ${cerebellumLabel}`
+          ? brainLabel
           : `${state.statusText || '未连接'} · ${brainLabel}`;
       }
     }

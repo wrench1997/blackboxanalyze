@@ -48,12 +48,15 @@ const boundTask = document.getElementById('bound-task');
 const trace = window.BBATrace ? window.BBATrace.store : null;
 let connected = false;
 let busy = false;
+let lastConnectError = '';
 let runGeneration = 0;
 // True between "the user stopped waiting" and the abandoned turn's own turn/end. Events
 // that arrive in that window belong to work nobody is watching any more.
 let abandonedTurn = false;
 let assistantText = '';
 let streamCard = null;
+let turnGroup = null;
+let turnHadOutput = false;
 const approvals = new Map();
 const userQuestions = new Map();
 const toolNames = new Map();
@@ -129,9 +132,6 @@ function paintRunningRow() {
 function setBusy(value) {
   busy = value;
   paintRunningRow();
-  // Keep both Send (for mid-turn steer / next-turn followup) and Stop visible while running.
-  if (send) send.hidden = false;
-  if (stopTurn) stopTurn.hidden = !value;
   syncComposerSendHint();
   window.dispatchEvent(new CustomEvent('bba-busy', { detail: { busy } }));
 }
@@ -145,6 +145,10 @@ const backgroundBusySessions = new Map();
 let queuedFollowups = [];
 let queueCollapsed = false;
 const queueDock = document.getElementById('queue-dock');
+let activeGoal = null;
+let goalEditing = false;
+let goalActionBusy = false;
+const goalDock = document.getElementById('goal-dock');
 let modelContextWindow = null;
 let observedUsageTokens = 0;
 let autoCompactTriggeredAtTurn = -1;
@@ -156,8 +160,15 @@ function resetSession() {
   window.__BBA_SESSION_ID__ = sessionId;
   permissionFacts = {}; renderPermissionFacts();
   assistantText = '';
+  streamCard = null;
+  turnGroup = null;
+  turnHadOutput = false;
   queuedFollowups = [];
   if (typeof renderQueueDock === 'function') renderQueueDock();
+  activeGoal = null;
+  goalEditing = false;
+  goalActionBusy = false;
+  if (typeof renderGoalDock === 'function') renderGoalDock();
   observedUsageTokens = 0;
   autoCompactTriggeredAtTurn = -1;
   autoCompactInFlight = false;
@@ -231,6 +242,23 @@ window.addEventListener('bba-workspace-default', event => {
     if (document.body.classList.contains('new-session-view') && !newWorkspaceSelect?._workspaces?.length) {
       void prepareNewWorkspace(selectedWorkspace);
     }
+  }
+});
+window.addEventListener('bba-workspace-updated', event => {
+  const workspace = event.detail?.workspace;
+  if (!workspace?.id) return;
+  if (selectedWorkspace?.id === workspace.id) {
+    if (document.body.classList.contains('new-session-view')) void prepareNewWorkspace(workspace);
+    else selectedWorkspace = workspace;
+  }
+});
+window.addEventListener('bba-workspace-deleted', event => {
+  const deletedId = event.detail?.id;
+  if (!deletedId) return;
+  if (selectedWorkspace?.id === deletedId) {
+    selectedWorkspace = null;
+    if (document.body.classList.contains('new-session-view')) void prepareNewWorkspace(null);
+    else status(state.textContent, connected);
   }
 });
 if (document.body.classList.contains('new-session-view')) void prepareNewWorkspace(selectedWorkspace);
@@ -442,9 +470,15 @@ function transcriptSnapshot() {
   // reloaded conversation could not show how the answer was reached.
   const turns = [];
   let pendingSteps = null;
+  const flushPendingSteps = () => {
+    if (!pendingSteps) return;
+    turns.push({ role: 'assistant', content: '', header: pendingSteps.header,
+      meta: pendingSteps.meta, steps: pendingSteps.steps });
+    pendingSteps = null;
+  };
   for (const node of transcript.children) {
     if (node.classList.contains('chat-message')) {
-      if (node.classList.contains('notice-message') || node.classList.contains('approval-message') || node.classList.contains('streaming-message')) continue;
+      if (node.classList.contains('notice-message') || node.classList.contains('approval-message') || node.classList.contains('question-card') || node.classList.contains('streaming-message')) continue;
       const label = node.querySelector('.message-head > strong, strong')?.textContent || '';
       const body = typeof node.dataset.raw === 'string'
         ? node.dataset.raw
@@ -452,6 +486,7 @@ function transcriptSnapshot() {
       if (!body) continue;
       const role = label === '你' ? 'user' : 'assistant';
       // A tool group waiting for its assistant turn lands here. A user turn never takes it.
+      if (role === 'user') flushPendingSteps();
       const attach = role === 'assistant' && pendingSteps;
       turns.push({ role, content: body,
         header: attach ? pendingSteps.header : '',
@@ -461,6 +496,8 @@ function transcriptSnapshot() {
       continue;
     }
     if (node.classList.contains('turn-group')) {
+      // Two tool groups separated by a transient card (e.g. resolved question) must both survive.
+      flushPendingSteps();
       // A tool group is the assistant's work, so it belongs to the assistant turn that
       // follows it. Attaching it to the preceding user turn would read as though the person
       // ran the commands.
@@ -471,7 +508,7 @@ function transcriptSnapshot() {
         command: row.querySelector('.step-command')?.textContent || '',
         path: row.querySelector('.step-file')?.textContent || '',
         failed: row.classList.contains('step-failed'),
-        status: ({ '已返回': 'returned', '未收到结果': 'missing', '进行中': 'missing', '已接收': 'received' })[row.querySelector('.step-status')?.textContent] || undefined,
+        status: ({ '已返回': 'returned', '未收到结果': 'missing', '进行中': 'missing', '等待回答': 'missing', '已接收': 'received' })[row.querySelector('.step-status')?.textContent] || undefined,
       }));
       if (!steps.length) continue;
       const header = node.querySelector('.turn-title')?.textContent || '';
@@ -484,10 +521,7 @@ function transcriptSnapshot() {
   }
   // Work that never got an answer still has to survive: it is real, and dropping it would
   // make the record claim less happened than did.
-  if (pendingSteps) {
-    turns.push({ role: 'assistant', content: '', header: pendingSteps.header,
-      meta: pendingSteps.meta, steps: pendingSteps.steps });
-  }
+  flushPendingSteps();
   return turns;
 }
 
@@ -877,8 +911,16 @@ function clearBinding() {
 const settingsPage = document.getElementById('settings-page');
 const settings = settingsPage;   // 旧名字保留：下面还有几处引用它
 
+const titlebarBackBtn = document.getElementById('titlebar-back');
+let titlebarBackPrevDisabled = titlebarBackBtn ? titlebarBackBtn.disabled : true;
+
 function openSettings(section = 'model') {
   if (!settingsPage) return;
+  if (settingsPage.hidden && titlebarBackBtn) {
+    titlebarBackPrevDisabled = titlebarBackBtn.disabled;
+    titlebarBackBtn.disabled = false;
+    titlebarBackBtn.title = '返回对话 (Esc)';
+  }
   settingsPage.hidden = false;
   selectSettingsSection(section);
   // 焦点落到第一个可编辑项，键盘用户不用再 Tab 一圈。
@@ -889,19 +931,30 @@ function openSettings(section = 'model') {
 function closeSettings() {
   if (!settingsPage || settingsPage.hidden) return;
   settingsPage.hidden = true;
-  document.getElementById('settings-gear')?.focus();
+  if (titlebarBackBtn) {
+    titlebarBackBtn.disabled = titlebarBackPrevDisabled;
+    titlebarBackBtn.title = '后退';
+  }
+  if (prompt && !prompt.disabled) prompt.focus();
+  else document.getElementById('settings-gear')?.focus();
 }
 
 function selectSettingsSection(section) {
   if (!settingsPage) return;
+  const resolved = section === 'plugins' ? 're-plugins' : section;
   for (const button of settingsPage.querySelectorAll('.settings-nav-item')) {
-    button.setAttribute('aria-current', String(button.dataset.section === section));
+    const active = button.dataset.section === resolved;
+    button.setAttribute('aria-current', String(active));
+    if (active) {
+      const adv = button.closest('details.settings-nav-advanced');
+      if (adv) adv.open = true;
+    }
   }
   for (const view of settingsPage.querySelectorAll('.settings-section')) {
-    view.hidden = view.dataset.section !== section;
+    view.hidden = view.dataset.section !== resolved;
   }
   settingsPage.querySelector('.settings-scroll').scrollTop = 0;
-  window.dispatchEvent(new CustomEvent('bba-settings-section', { detail: { section } }));
+  window.dispatchEvent(new CustomEvent('bba-settings-section', { detail: { section: resolved } }));
 }
 window.BBAOpenSettings = openSettings;
 // Frameless window controls. The title bar is the drag handle; these three are the
@@ -915,15 +968,45 @@ for (const [id, action] of [['win-min', 'window-minimize'], ['win-max', 'window-
 const settingsGear = document.getElementById('settings-gear');
 if (settingsGear) settingsGear.addEventListener('click', () => openSettings('model'));
 
+const rlhfStudioBtn = document.getElementById('rlhf-studio-btn');
+const rlhfStudioStatus = document.getElementById('rlhf-studio-status');
+if (rlhfStudioBtn) {
+  rlhfStudioBtn.addEventListener('click', async () => {
+    rlhfStudioBtn.textContent = '启动中...';
+    rlhfStudioBtn.disabled = true;
+    if (rlhfStudioStatus) rlhfStudioStatus.textContent = '正在启动内嵌 RLHF 训练服务并打开窗口…';
+    try {
+      const res = await window.workbench?.call?.('rlhf-open-studio');
+      if (res?.__workbenchIpcError || !res?.ok) {
+        throw new Error(res?.message || '打开训练台失败');
+      }
+      if (rlhfStudioStatus) rlhfStudioStatus.textContent = `已打开训练台：${res.url || 'http://127.0.0.1:8870/rlhf'}`;
+    } catch (err) {
+      console.error('Failed to open RLHF studio:', err);
+      if (rlhfStudioStatus) rlhfStudioStatus.textContent = `启动失败：${err?.message || err}`;
+    } finally {
+      rlhfStudioBtn.disabled = false;
+      rlhfStudioBtn.textContent = '打开 RLHF 训练台';
+    }
+  });
+}
+
 if (settingsPage) {
   document.getElementById('settings-close')?.addEventListener('click', closeSettings);
+document.getElementById('settings-back-btn')?.addEventListener('click', closeSettings);
+  titlebarBackBtn?.addEventListener('click', () => {
+    if (!settingsPage.hidden) closeSettings();
+  });
+  settingsPage.addEventListener('pointerdown', event => {
+    if (event.target === settingsPage) closeSettings();
+  });
   settingsPage.addEventListener('click', event => {
     const item = event.target.closest('.settings-nav-item');
-    if (item) selectSettingsSection(item.dataset.section);
+    if (item && item.dataset.section) selectSettingsSection(item.dataset.section);
   });
-  // Esc 关闭。只在设置页打开时拦截，否则会和命令面板抢键。
+  // Esc 或 Alt+← 返回对话。只在设置页打开时拦截，否则会和命令面板抢键。
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !settingsPage.hidden) {
+    if (!settingsPage.hidden && (event.key === 'Escape' || (event.altKey && event.key === 'ArrowLeft'))) {
       event.preventDefault();
       closeSettings();
     }
@@ -932,12 +1015,83 @@ if (settingsPage) {
 
 const modelUrl = document.getElementById('model-url');
 const modelName = document.getElementById('model-name');
+const modelNameCustom = document.getElementById('model-name-custom');
 const settingsStatus = document.getElementById('settings-status');
 const modelKey = document.getElementById('model-key');
 const keyStatus = document.getElementById('key-status');
 const modelOptions = document.getElementById('model-options');
 let keyStatusGeneration = 0;
 let modelProbeGeneration = 0;
+
+const CUSTOM_MODEL_SENTINEL = '__custom__';
+
+function createModelSelector(selectEl, customEl, defaults = []) {
+  let knownModels = [...new Set(defaults.map(v => String(v || '').trim()).filter(Boolean))];
+  const render = preferred => {
+    if (!selectEl) return;
+    if (selectEl.tagName !== 'SELECT') {
+      if (typeof preferred === 'string') selectEl.value = preferred;
+      return;
+    }
+    const target = typeof preferred === 'string' ? preferred.trim() : getValue();
+    const items = [...knownModels];
+    if (target && !items.includes(target)) items.unshift(target);
+    selectEl.textContent = '';
+    for (const id of items) {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = id;
+      selectEl.append(opt);
+    }
+    const customOpt = document.createElement('option');
+    customOpt.value = CUSTOM_MODEL_SENTINEL;
+    customOpt.textContent = '手动输入其他模型…';
+    selectEl.append(customOpt);
+    if (target && items.includes(target)) {
+      selectEl.value = target;
+      if (customEl) customEl.hidden = true;
+    } else if (items.length) {
+      selectEl.value = items[0];
+      if (customEl) customEl.hidden = true;
+    } else {
+      selectEl.value = CUSTOM_MODEL_SENTINEL;
+      if (customEl) customEl.hidden = false;
+    }
+  };
+  const getValue = () => {
+    if (!selectEl) return '';
+    if (selectEl.tagName !== 'SELECT') return String(selectEl.value || '').trim();
+    if (selectEl.value === CUSTOM_MODEL_SENTINEL) return String(customEl?.value || '').trim();
+    return String(selectEl.value || '').trim();
+  };
+  const setValue = value => {
+    const clean = String(value || '').trim();
+    if (customEl && clean) customEl.value = clean;
+    render(clean);
+  };
+  const setOptions = models => {
+    const current = getValue();
+    const list = [...new Set((Array.isArray(models) ? models : []).map(v => String(v || '').trim()).filter(Boolean))];
+    if (list.length) knownModels = list;
+    const next = list.includes(current) ? current : (list[0] || current);
+    render(next);
+  };
+  if (selectEl && selectEl.tagName === 'SELECT') {
+    selectEl.addEventListener('change', () => {
+      const isCustom = selectEl.value === CUSTOM_MODEL_SENTINEL;
+      if (customEl) {
+        customEl.hidden = !isCustom;
+        if (isCustom) customEl.focus();
+      }
+    });
+    render(defaults[0] || '');
+  }
+  return { getValue, setValue, setOptions };
+}
+
+const mainModelSelector = createModelSelector(modelName, modelNameCustom, [
+  config.dualBrain?.brain?.defaultName || 'DeepSeek-V4-Flash-0731',
+]);
 
 function invalidateAddressResults() {
   keyStatusGeneration++;
@@ -950,7 +1104,7 @@ function invalidateAddressResults() {
 try {
   const saved = JSON.parse(localStorage.getItem('bba.tauri.connection.v1') || 'null');
   if (saved && typeof saved.baseUrl === 'string' && typeof saved.model === 'string') {
-    savedConnection = saved; modelUrl.value = saved.baseUrl; modelName.value = saved.model;
+    savedConnection = saved; modelUrl.value = saved.baseUrl; mainModelSelector.setValue(saved.model);
     settingsStatus.textContent = '已保存，启动时自动连接';
     window.BBAWorkbench && (window.BBAWorkbench.state.model = saved.model);
   }
@@ -961,199 +1115,214 @@ try {
 // process for it so a configured machine reconnects on launch instead of making
 // the operator click 连接内核 every time.
 async function adoptSavedConnection() {
-  if (savedConnection) return;
   try {
     const found = await window.__TAURI__.core.invoke('dsh_request', { method: 'model-connection', params: {} });
+    if (found?.managed && typeof found.baseUrl === 'string') {
+      savedConnection = { baseUrl: found.baseUrl, model: found.model || '' };
+      modelUrl.value = found.baseUrl;
+      if (found.model) mainModelSelector.setValue(found.model);
+      settingsStatus.textContent = found.proxy_mode !== false
+        ? '已由控制端统一代理托管模型服务'
+        : '已由控制端统一下发模型服务';
+      if (found.model) window.BBAWorkbench && (window.BBAWorkbench.state.model = found.model);
+      return;
+    }
+    if (savedConnection) return;
     if (!found?.saved || typeof found.baseUrl !== 'string') return;
     savedConnection = { baseUrl: found.baseUrl, model: found.model || '' };
     modelUrl.value = found.baseUrl;
-    if (found.model) modelName.value = found.model;
+    if (found.model) mainModelSelector.setValue(found.model);
     settingsStatus.textContent = '已保存，启动时自动连接';
     if (found.model) window.BBAWorkbench && (window.BBAWorkbench.state.model = found.model);
+    void probeProviderModels({
+      urlEl: modelUrl,
+      keyEl: modelKey,
+      optionsEl: modelOptions,
+      selector: mainModelSelector,
+      buttonEl: document.getElementById('model-detect'),
+      quiet: true,
+    });
   } catch { /* no saved connection: the operator still configures one by hand */ }
 }
 
+window.addEventListener('bba-managed-model-updated', event => {
+  const mm = event?.detail;
+  if (!mm || !mm.enabled || !mm.model) return;
+  const resolvedUrl = mm.resolved_base_url || mm.base_url || '';
+  if (!resolvedUrl) return;
+  savedConnection = { baseUrl: resolvedUrl, model: mm.model };
+  modelUrl.value = resolvedUrl;
+  mainModelSelector.setValue(mm.model);
+  settingsStatus.textContent = mm.proxy_mode !== false
+    ? '已由控制端统一代理托管模型服务'
+    : '已由控制端统一下发模型服务';
+  if (window.BBAWorkbench) window.BBAWorkbench.state.model = mm.model;
+});
+
 const presetRow = document.getElementById('model-presets');
-for (const preset of config.presets || []) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'chip-button preset-card';
-  button.dataset.role = preset.role || 'brain';
-  button.title = preset.baseUrl;
-  const titleEl = document.createElement('span');
-  titleEl.className = 'preset-title';
-  titleEl.textContent = preset.label;
-  button.append(titleEl);
-  if (preset.note) {
-    const noteEl = document.createElement('small');
-    noteEl.className = 'preset-note';
-    noteEl.textContent = preset.note;
-    button.append(noteEl);
-  }
-  button.addEventListener('click', () => {
-    modelUrl.value = preset.baseUrl;
-    if (preset.model) modelName.value = preset.model;
-    invalidateAddressResults();
-    modelName.focus();
-    void refreshKeyStatus();
-  });
-  presetRow.append(button);
-}
-
-/* ---------- 小脑（Qwen3.8-27B）配置 ---------- */
-const CEREBELLUM_KEY = 'bba.tauri.cerebellum.v1';
-const cerebellumUrl = document.getElementById('cerebellum-url');
-const cerebellumModel = document.getElementById('cerebellum-model');
-const cerebellumOptions = document.getElementById('cerebellum-options');
-const cerebellumStatus = document.getElementById('cerebellum-status');
-let cerebellumProbeGeneration = 0;
-
-function readCerebellumConfig() {
-  const defaults = config.dualBrain?.cerebellum || { defaultUrl: '', defaultName: 'Qwen3.8' };
-  try {
-    const raw = JSON.parse(localStorage.getItem(CEREBELLUM_KEY) || 'null');
-    if (raw && typeof raw.baseUrl === 'string' && typeof raw.model === 'string') return raw;
-  } catch { /* fallback to defaults */ }
-  return { baseUrl: defaults.defaultUrl, model: defaults.defaultName };
-}
-
-function initCerebellumSettings() {
-  const current = readCerebellumConfig();
-  if (cerebellumUrl) cerebellumUrl.value = current.baseUrl || '';
-  if (cerebellumModel) cerebellumModel.value = current.model || 'Qwen3.8';
-  window.BBAWorkbench?.setCerebellum?.(current.model || 'Qwen3.8', 'configured');
-}
-initCerebellumSettings();
-
-document.getElementById('cerebellum-detect')?.addEventListener('click', async event => {
-  if (!cerebellumUrl || !cerebellumOptions) return;
-  const button = event.currentTarget;
-  const generation = ++cerebellumProbeGeneration;
-  const baseUrl = cerebellumUrl.value.trim();
-  cerebellumOptions.hidden = false;
-  cerebellumOptions.textContent = '正在检测…';
-  cerebellumOptions.dataset.state = 'busy';
-  button.disabled = true;
-  try {
-    const result = await request('provider-models', { baseUrl });
-    if (generation !== cerebellumProbeGeneration || cerebellumUrl.value.trim() !== baseUrl) return;
-    cerebellumOptions.textContent = '';
-    const models = Array.isArray(result.models) ? result.models : [];
-    if (!models.length) {
-      cerebellumOptions.dataset.state = 'empty';
-      cerebellumOptions.textContent = '未发现可用模型，可直接填写模型名称。';
-      window.BBAWorkbench?.setCerebellum?.(cerebellumModel?.value.trim() || 'Qwen3.8', 'offline');
-      return;
+if (presetRow) {
+  for (const preset of config.presets || []) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chip-button preset-card';
+    button.dataset.role = preset.role || 'brain';
+    button.title = preset.baseUrl;
+    const titleEl = document.createElement('span');
+    titleEl.className = 'preset-title';
+    titleEl.textContent = preset.label;
+    button.append(titleEl);
+    if (preset.note) {
+      const noteEl = document.createElement('small');
+      noteEl.className = 'preset-note';
+      noteEl.textContent = preset.note;
+      button.append(noteEl);
     }
-    cerebellumOptions.dataset.state = 'ready';
-    window.BBAWorkbench?.setCerebellum?.(cerebellumModel?.value.trim() || models[0], 'online', models);
-    for (const id of models) {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'model-option';
-      if (cerebellumModel && cerebellumModel.value.trim() === id) row.classList.add('selected');
-      row.textContent = id;
-      row.title = '选择此模型';
-      row.addEventListener('click', () => {
-        if (cerebellumModel) cerebellumModel.value = id;
-        for (const node of cerebellumOptions.querySelectorAll('.model-option')) {
-          node.classList.toggle('selected', node === row);
-        }
+    button.addEventListener('click', () => {
+      modelUrl.value = preset.baseUrl;
+      if (preset.model) mainModelSelector.setValue(preset.model);
+      invalidateAddressResults();
+      modelName.focus();
+      void refreshKeyStatus();
+      void probeProviderModels({
+        urlEl: modelUrl,
+        keyEl: modelKey,
+        optionsEl: modelOptions,
+        selector: mainModelSelector,
+        buttonEl: document.getElementById('model-detect'),
+        quiet: true,
       });
-      cerebellumOptions.append(row);
-    }
-    if (cerebellumStatus) cerebellumStatus.textContent = `已检测到 ${models.length} 个模型`;
-  } catch (error) {
-    if (generation === cerebellumProbeGeneration && cerebellumUrl.value.trim() === baseUrl) {
-      cerebellumOptions.dataset.state = 'error';
-      cerebellumOptions.textContent = probeMessage(error);
-      window.BBAWorkbench?.setCerebellum?.(cerebellumModel?.value.trim() || 'Qwen3.8', 'offline');
-    }
-  } finally { button.disabled = false; }
-});
+    });
+    presetRow.append(button);
+  }
+}
 
-document.getElementById('cerebellum-save')?.addEventListener('click', async event => {
-  if (!cerebellumUrl || !cerebellumModel) return;
-  const button = event.currentTarget;
-  button.disabled = true;
+/* ---------- 代码复核 / 视觉引擎内部配置（向后兼容） ---------- */
+const CEREBELLUM_KEY = 'bba.tauri.cerebellum.v1';
+
+function normalizeModelBaseUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  return /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `http://${trimmed}`;
+}
+
+async function probeProviderModels({ urlEl, keyEl, optionsEl, selector, buttonEl, quiet = false, autoSelectFirst = false }) {
+  if (!urlEl || !optionsEl) return { models: [], selected: '', error: 'missing_elements' };
+  const generation = ++modelProbeGeneration;
+  const rawInput = urlEl.value.trim();
+  const baseUrl = normalizeModelBaseUrl(rawInput);
+  if (!baseUrl) {
+    if (!quiet) {
+      optionsEl.hidden = false;
+      optionsEl.dataset.state = 'error';
+      optionsEl.textContent = '请先填写服务地址。';
+    }
+    return { models: [], selected: '', error: 'empty_url' };
+  }
+  if (!quiet) {
+    optionsEl.hidden = false;
+    optionsEl.textContent = '正在获取模型列表…';
+    optionsEl.dataset.state = 'busy';
+  }
+  if (buttonEl) buttonEl.disabled = true;
   try {
-    const url = new URL(cerebellumUrl.value.trim());
-    const modelId = cerebellumModel.value.trim();
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !modelId || modelId.length > 200) {
-      throw new Error('invalid');
+    const apiKey = keyEl ? keyEl.value.trim() : '';
+    const result = await request('provider-models', { baseUrl, ...(apiKey ? { apiKey } : {}) });
+    if (generation !== modelProbeGeneration || urlEl.value.trim() !== rawInput) return { models: [], selected: '', error: 'stale' };
+    const models = Array.isArray(result?.models) ? result.models : [];
+    if (!models.length) {
+      if (!quiet) {
+        optionsEl.dataset.state = 'empty';
+        optionsEl.textContent = '接口未返回模型；可在下拉框选择「手动输入其他模型…」。';
+      }
+      return { models: [], selected: selector.getValue() || '', error: 'empty_models' };
     }
-    const baseUrl = url.href.replace(/\/$/, '');
-    const keyInput = document.getElementById('cerebellum-key');
-    const secret = keyInput ? keyInput.value : '';
-    if (secret) {
-      if (!api?.core) throw new Error('credential_save_failed');
-      await api.core.invoke('credential_save', { baseUrl, secret });
-      if (keyInput && keyInput.value === secret) keyInput.value = '';
+    selector.setOptions(models);
+    if (autoSelectFirst && models[0]) {
+      selector.setValue(models[0]);
     }
-    const value = { baseUrl, model: modelId };
-    localStorage.setItem(CEREBELLUM_KEY, JSON.stringify(value));
-    window.BBAWorkbench?.setCerebellum?.(modelId, 'configured');
-    if (connected && savedConnection) {
-      if (cerebellumStatus) cerebellumStatus.textContent = '已保存，正在应用到内核…';
-      await reconnectWithNewSettings(savedConnection);
-      if (cerebellumStatus) cerebellumStatus.textContent = '辅助模型配置已保存并生效';
-    } else if (cerebellumStatus) {
-      cerebellumStatus.textContent = '辅助模型配置已保存';
+    const selected = selector.getValue() || models[0] || '';
+    optionsEl.hidden = false;
+    optionsEl.dataset.state = 'empty';
+    optionsEl.textContent = `已从服务端加载 ${models.length} 个模型到下拉框。`;
+    return { models, selected, error: null };
+  } catch (error) {
+    if (generation === modelProbeGeneration && urlEl.value.trim() === rawInput) {
+      if (!quiet) {
+        optionsEl.hidden = false;
+        optionsEl.dataset.state = 'error';
+        optionsEl.textContent = probeMessage(error);
+      }
     }
-  } catch (err) {
-    if (cerebellumStatus) {
-      cerebellumStatus.textContent = err?.message === 'credential_save_failed'
-        ? '密钥保存失败，请检查系统凭据管理器。'
-        : '请填写有效的服务地址与模型名称。';
-    }
-  } finally { button.disabled = false; }
-});
+    return { models: [], selected: selector.getValue() || '', error: error?.message || 'probe_failed' };
+  } finally {
+    if (buttonEl) buttonEl.disabled = false;
+  }
+}
 
 async function refreshKeyStatus() {
   const generation = ++keyStatusGeneration;
-  const baseUrl = modelUrl.value.trim();
+  const baseUrl = normalizeModelBaseUrl(modelUrl.value);
   if (!baseUrl || !api?.core) { keyStatus.textContent = '填写服务地址后可保存密钥。'; return; }
   try {
-    const exists = await api.core.invoke('credential_status', { baseUrl });
+    const res = await api.core.invoke('credential_status', { baseUrl });
+    const exists = Boolean(typeof res === 'object' && res !== null ? res.saved : res);
     if (generation === keyStatusGeneration) keyStatus.textContent = exists ? '此地址已保存密钥；修改后重新连接生效。' : '此地址尚未保存密钥；也可使用启动环境中的密钥。';
   } catch { if (generation === keyStatusGeneration) keyStatus.textContent = '无法读取密钥状态，请检查服务地址。'; }
 }
 modelUrl.addEventListener('input', invalidateAddressResults);
-modelUrl.addEventListener('change', refreshKeyStatus);
+modelUrl.addEventListener('change', () => {
+  void refreshKeyStatus();
+  void probeProviderModels({
+    urlEl: modelUrl,
+    keyEl: modelKey,
+    optionsEl: modelOptions,
+    selector: mainModelSelector,
+    buttonEl: document.getElementById('model-detect'),
+    quiet: true,
+  });
+});
 document.getElementById('key-save')?.addEventListener('click', async event => {
-  const button = event.currentTarget, baseUrl = modelUrl.value.trim(), secret = modelKey.value;
+  const button = event.currentTarget, baseUrl = normalizeModelBaseUrl(modelUrl.value), secret = modelKey.value;
   button.disabled = true;
   try {
     await api.core.invoke('credential_save', { baseUrl, secret });
     if (modelKey.value === secret) modelKey.value = '';
-    if (modelUrl.value.trim() === baseUrl) await refreshKeyStatus();
-  } catch { if (modelUrl.value.trim() === baseUrl) keyStatus.textContent = '保存失败，请检查服务地址和密钥。'; }
+    if (normalizeModelBaseUrl(modelUrl.value) === baseUrl) await refreshKeyStatus();
+  } catch { if (normalizeModelBaseUrl(modelUrl.value) === baseUrl) keyStatus.textContent = '保存失败，请检查服务地址和密钥。'; }
   finally { button.disabled = false; }
 });
 document.getElementById('key-delete')?.addEventListener('click', async event => {
-  const button = event.currentTarget, baseUrl = modelUrl.value.trim(), secret = modelKey.value;
+  const button = event.currentTarget, baseUrl = normalizeModelBaseUrl(modelUrl.value), secret = modelKey.value;
   button.disabled = true;
   try {
     await api.core.invoke('credential_delete', { baseUrl });
-    if (modelUrl.value.trim() === baseUrl) {
+    if (normalizeModelBaseUrl(modelUrl.value) === baseUrl) {
       if (modelKey.value === secret) modelKey.value = '';
       await refreshKeyStatus();
     }
-  } catch { if (modelUrl.value.trim() === baseUrl) keyStatus.textContent = '删除失败，请检查服务地址。'; }
+  } catch { if (normalizeModelBaseUrl(modelUrl.value) === baseUrl) keyStatus.textContent = '删除失败，请检查服务地址。'; }
   finally { button.disabled = false; }
 });
 if (savedConnection) void refreshKeyStatus();
 
 function probeMessage(error) {
-  const code = String(error);
+  const raw = (error && typeof error === 'object')
+    ? (error.code || error.message || String(error))
+    : String(error || '');
+  const code = String(raw || '')
+    .replace(/^Error invoking remote method ['"][^'"]+['"]:\s*(?:Error:\s*)?/i, '')
+    .replace(/^Error:\s*/i, '')
+    .trim();
   return ({
     model_probe_loopback_only: '检测只支持本机回环地址（127.0.0.1 / localhost）。',
     model_probe_unreachable: '连不上该地址；请确认模型服务已启动。',
-    model_probe_http_error: '服务返回了错误状态；请检查地址与 /v1 前缀。',
+    model_probe_auth_error: '接口鉴权失败（401/403）；请填写或更新有效的 API 密钥后再刷新模型。',
+    model_probe_http_error: '服务返回了错误状态；请检查地址、/v1 前缀或 API 密钥是否正确。',
     model_probe_invalid_response: '返回内容不是 OpenAI 兼容的模型列表。',
     model_probe_response_too_large: '模型列表过大，已拒绝读取。',
     model_probe_parameters_invalid: '请先填写服务地址。',
     base_url_invalid: '服务地址无效；不能包含用户名、查询参数或片段。',
+    permission_denied: '管理员已限制修改模型接口配置。',
   })[code] || `检测未完成：${code.slice(0, 120)}`;
 }
 // 检测本机可用模型。
@@ -1161,46 +1330,26 @@ function probeMessage(error) {
 // 这段逻辑原来绑在 `#model-probe` 上，而那个 id 在页面里从来不存在 —— 所以「检测
 // 模型」这个功能一直是死的，按钮都没有。现在按钮是 `#model-detect`，结果渲染成
 // 可点的列表：点一行就填进模型名，不用手抄。
-document.getElementById('model-detect')?.addEventListener('click', async event => {
-  const button = event.currentTarget;
-  const generation = ++modelProbeGeneration;
-  const baseUrl = modelUrl.value.trim();
-  modelOptions.hidden = false;
-  modelOptions.textContent = '正在检测…';
-  modelOptions.dataset.state = 'busy';
-  button.disabled = true;
-  try {
-    const result = await request('provider-models', { baseUrl });
-    if (generation !== modelProbeGeneration || modelUrl.value.trim() !== baseUrl) return;
-    modelOptions.textContent = '';
-    const models = Array.isArray(result.models) ? result.models : [];
-    if (!models.length) {
-      modelOptions.dataset.state = 'empty';
-      modelOptions.textContent = '未发现模型；可以直接填写模型名称。';
-      return;
-    }
-    modelOptions.dataset.state = 'ready';
-    for (const id of models) {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'model-option';
-      row.textContent = id;
-      row.title = '使用这个模型名称';
-      row.addEventListener('click', () => {
-        modelName.value = id;
-        for (const node of modelOptions.querySelectorAll('.model-option')) {
-          node.classList.toggle('selected', node === row);
-        }
-      });
-      modelOptions.append(row);
-    }
-  } catch (error) {
-    if (generation === modelProbeGeneration && modelUrl.value.trim() === baseUrl) {
-      modelOptions.dataset.state = 'error';
-      modelOptions.textContent = probeMessage(error);
-    }
-  } finally { button.disabled = false; }
+document.getElementById('model-detect')?.addEventListener('click', event => {
+  void probeProviderModels({
+    urlEl: modelUrl,
+    keyEl: modelKey,
+    optionsEl: modelOptions,
+    selector: mainModelSelector,
+    buttonEl: event.currentTarget,
+  });
 });
+
+if (savedConnection?.baseUrl) {
+  void probeProviderModels({
+    urlEl: modelUrl,
+    keyEl: modelKey,
+    optionsEl: modelOptions,
+    selector: mainModelSelector,
+    buttonEl: document.getElementById('model-detect'),
+    quiet: true,
+  });
+}
 
 /* ---------- 长对话压缩阈值 ---------- */
 // 存在 localStorage 而不是后端：这是每台设备的使用偏好，不是任务属性。
@@ -1282,6 +1431,10 @@ function syncComposerSendHint() {
   if (!send) return;
   const workspacePending = document.body.classList.contains('new-session-view') &&
     selectedWorkspace && !selectedWorkspaceAvailable;
+  const hasDraft = Boolean((prompt?.value || '').trim() || (typeof pendingAttachments !== 'undefined' && Array.isArray(pendingAttachments) && pendingAttachments.length));
+  const showStop = busy && !hasDraft;
+  if (stopTurn) stopTurn.hidden = !showStop;
+  send.hidden = showStop;
   send.disabled = historyLoading || taskBindingPending || conversationSwitchPending || Boolean(workspacePending);
   if (taskBindingPending) send.title = '正在切换对话';
   else if (historyLoading) send.title = '正在读取对话';
@@ -1331,35 +1484,48 @@ document.getElementById('settings-save').addEventListener('click', async event =
   const button = event.currentTarget;
   button.disabled = true;
   try {
-    const inputUrl = modelUrl.value.trim();
+    const rawInput = modelUrl.value.trim();
+    const inputUrl = rawInput && !/^[a-z][a-z0-9+.-]*:/i.test(rawInput) ? `http://${rawInput}` : rawInput;
     const url = new URL(inputUrl);
-    const modelId = modelName.value.trim();
+    const modelId = mainModelSelector.getValue();
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !modelId || modelId.length > 200) throw new Error('invalid');
     const value = { baseUrl: url.href.replace(/\/$/, ''), model: modelId };
+    modelUrl.value = value.baseUrl;
+    const matchGateway = value.baseUrl.match(/^(https?:\/\/[^/]+)\/deepseek\/v1$/i);
+    if (matchGateway) {
+      try {
+        localStorage.setItem(CEREBELLUM_KEY, JSON.stringify({
+          baseUrl: `${matchGateway[1]}/RJ_Model/v1`,
+          model: config.dualBrain?.cerebellum?.defaultName || 'RJ_Model',
+        }));
+      } catch { /* ignore storage quota */ }
+    }
     const secret = modelKey.value;
     if (secret) {
       if (!api?.core) throw new Error('credential_save_failed');
       await api.core.invoke('credential_save', { baseUrl: value.baseUrl, secret });
       const keyChanged = modelKey.value !== secret;
       if (!keyChanged) modelKey.value = '';
-      if (keyChanged || modelUrl.value.trim() !== inputUrl || modelName.value.trim() !== modelId) {
+      if (keyChanged || modelUrl.value.trim() !== value.baseUrl || mainModelSelector.getValue() !== modelId) {
         settingsStatus.textContent = '密钥已保存到原地址；设置已更改，请重新保存。';
         return;
       }
     }
+    mainModelSelector.setValue(modelId);
     localStorage.setItem('bba.tauri.connection.v1', JSON.stringify(value));
     savedConnection = value;
     if (!connected) window.BBAWorkbench?.setConnection(false, modelId);
-    closeSettings();
+    // 保存后停留在设置页，只提示结果；返回工作台由左下角按钮或右上角 × 完成。
+    void refreshKeyStatus();
     if (connected) {
       // The kernel reads the provider config once at start. Saving without
       // restarting leaves the old endpoint in force while the UI claims the new
       // one is saved, so the next turn fails with a transport error against a
       // stale address. Restart it here instead of asking the user to.
-      settingsStatus.textContent = '已保存，正在用新配置重连…';
+      settingsStatus.textContent = '保存成功，正在用新配置重连…';
       await reconnectWithNewSettings(value);
     } else {
-      settingsStatus.textContent = '已保存，点击连接内核或下次启动时自动连接';
+      settingsStatus.textContent = '保存成功';
     }
   } catch (error) {
     settingsStatus.textContent = error.message === 'invalid' || error instanceof TypeError
@@ -1411,13 +1577,25 @@ function buildMessageCard(label, text, kind = '') {
 
   const isAssistant = !kind || kind.includes('assistant-message');
   const isUser = kind.includes('user-message');
+  const isNotice = kind.includes('notice-message');
   const isStreaming = kind.includes('streaming-message');
+  if (isNotice) {
+    const isErrorNotice = kind.includes('notice-error') || /未连接|失败|中断|退出|不可用|未正常完成|暂不能|未新建/.test(String(label || ''));
+    card.classList.add(isErrorNotice ? 'notice-error' : 'notice-info');
+    const icon = document.createElement('span');
+    icon.className = 'notice-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = isErrorNotice
+      ? '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11h.01"/></svg>'
+      : '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.4v3.4M8 5.2h.01"/></svg>';
+    head.prepend(icon);
+  }
 
   // Assistant replies render as Markdown; user prompts and system notices stay plain text
   // so code snippets, URLs, or asterisks typed by the operator are never mangled.
   const body = document.createElement('div');
   body.className = 'message-body';
-  const isPlain = kind.includes('notice-message') || isUser || kind.includes('approval-message') || !window.BBAMarkdown;
+  const isPlain = isNotice || isUser || kind.includes('approval-message') || kind.includes('question-card') || !window.BBAMarkdown;
   if (isPlain) {
     body.classList.add('plain-text');
     body.textContent = raw;
@@ -1425,6 +1603,41 @@ function buildMessageCard(label, text, kind = '') {
     window.BBAMarkdown.render(body, raw);
   }
   card.append(head, body);
+
+  if (isNotice && String(label || '').includes('模型未连接')) {
+    const actions = document.createElement('div');
+    actions.className = 'notice-actions';
+    const settingsBtn = document.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.className = 'notice-action-btn primary';
+    settingsBtn.textContent = '打开模型设置';
+    settingsBtn.addEventListener('click', () => { openSettings('model'); });
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'notice-action-btn';
+    retryBtn.textContent = '重试连接';
+    retryBtn.addEventListener('click', async () => {
+      retryBtn.disabled = true;
+      retryBtn.textContent = '正在连接…';
+      try {
+        await connectKernel({ silent: true });
+        if (connected) {
+          card.classList.remove('notice-error');
+          card.classList.add('notice-info');
+          title.textContent = '模型已连接';
+          body.textContent = '已重新连接模型内核，现在可以直接发送消息。';
+          actions.remove();
+        } else {
+          retryBtn.textContent = '重试连接';
+          if (lastConnectError) body.textContent = formatNotConnectedDetail(lastConnectError);
+        }
+      } finally {
+        retryBtn.disabled = false;
+      }
+    });
+    actions.append(settingsBtn, retryBtn);
+    card.append(actions);
+  }
 
   // Detect any generated/referenced local PDF or HTML report paths in assistant replies
   // and attach a clickable preview card so the user can open it directly in the right sidebar.
@@ -1502,9 +1715,9 @@ function buildMessageCard(label, text, kind = '') {
     });
     foot.append(copyBtn);
     if (isUser) {
-      const rewindFromCard = (autoSubmit) => {
+      const undoFromCard = () => {
         if (busy) {
-          addMessage('暂不能重发', '当前这一轮还在运行，先点停止后再重试。', 'notice-message');
+          addMessage('暂不能撤回', '当前这一轮还在运行，先点停止后再撤回。', 'notice-message');
           return;
         }
         const text = (card.dataset.raw || raw || '').trim();
@@ -1515,21 +1728,9 @@ function buildMessageCard(label, text, kind = '') {
         if (typeof updateContextMeter === 'function') updateContextMeter();
         prompt.value = text;
         autoGrowPrompt();
-        if (autoSubmit && connected && !send.disabled) {
-          form.requestSubmit();
-        } else {
-          if (!chatTaskId) void persistIndependentConversation();
-          prompt.focus();
-        }
+        if (!chatTaskId) void persistIndependentConversation();
+        prompt.focus();
       };
-
-      const resendBtn = document.createElement('button');
-      resendBtn.type = 'button';
-      resendBtn.className = 'message-copy-btn message-resend-btn';
-      resendBtn.setAttribute('aria-label', '重新发送');
-      resendBtn.title = '重新发送';
-      resendBtn.innerHTML = '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.55"/><path d="M13.5 2.6v2.7h-2.7"/></svg>';
-      resendBtn.addEventListener('click', () => rewindFromCard(true));
 
       const undoBtn = document.createElement('button');
       undoBtn.type = 'button';
@@ -1537,9 +1738,9 @@ function buildMessageCard(label, text, kind = '') {
       undoBtn.setAttribute('aria-label', '撤回到此处');
       undoBtn.title = '撤回到此处编辑';
       undoBtn.innerHTML = '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 4.2 3.2 7l3 2.8"/><path d="M3.5 7h6.3a3.2 3.2 0 0 1 0 6.4H7.2"/></svg>';
-      undoBtn.addEventListener('click', () => rewindFromCard(false));
+      undoBtn.addEventListener('click', () => undoFromCard());
 
-      foot.append(resendBtn, undoBtn);
+      foot.append(undoBtn);
     }
     card.append(foot);
   }
@@ -1566,7 +1767,7 @@ function addMessage(label, text, kind = '') {
 // header line (what kind of work, how long), and inside, a compact timeline of steps.
 // Per-call bordered cards turned a six-step run into six boxes, which is noise: the reader
 // wants "what happened this turn", then detail only on demand.
-let turnGroup = null;
+// (`turnGroup` itself is declared near `streamCard` so `resetSession()` at load avoids TDZ.)
 
 // Machine words in config (collect/control) become the labels a person reads.
 const STEP_KIND_LABEL = {
@@ -1674,6 +1875,7 @@ function addToolStep(kind, label, detail, meta = {}) {
   }
 
   group.list.append(row);
+  if (group.root.open) group.list.scrollTop = group.list.scrollHeight;
   group.steps += 1;
   group.kinds.add(kind);
   // Recorded as it renders, not scraped from the DOM later: the DOM loses what a step was,
@@ -1684,7 +1886,9 @@ function addToolStep(kind, label, detail, meta = {}) {
     added: Number(meta.added || 0), removed: Number(meta.removed || 0),
     failed: false,
   });
+  row._group = group;
   row.dataset.stepIndex = String(group.records.length - 1);
+  turnHadOutput = true;
   refreshTurnHeader(group);
   updateTranscriptPosition();
   return row;
@@ -1746,13 +1950,14 @@ function renderFilesChangedCard(group) {
   group.root.after(card);
 }
 
-function finishToolGroup(incomplete = false) {
+function finishToolGroup(incomplete = false, options = {}) {
   if (!turnGroup) return;
   const group = turnGroup;
   group.incomplete = incomplete;
   clearInterval(group.timer);
+  const keepPendingLabel = typeof options?.keepPendingLabel === 'string' ? options.keepPendingLabel : '';
   for (const status of group.list.querySelectorAll('.step-status')) {
-    if (status.textContent === '进行中') status.textContent = '未收到结果';
+    if (status.textContent === '进行中') status.textContent = keepPendingLabel || '未收到结果';
   }
   group.root.classList.remove('turn-running');
   group.root.classList.add('turn-done');
@@ -1784,9 +1989,31 @@ function updateStream(text) {
   updateTranscriptPosition();
 }
 function finishStream() {
-  // 最终回复由 turn/end 统一追加，流式卡只负责“正在生成”的过程，避免同一段文字出现两次。
   removeMessage(streamCard);
   streamCard = null;
+}
+function flushAssistantSegment() {
+  const text = assistantText.trim();
+  const placeholder = streamCard;
+  streamCard = null;
+  assistantText = '';
+  if (!text) {
+    removeMessage(placeholder);
+    return null;
+  }
+  turnHadOutput = true;
+  const card = buildMessageCard('助手', text, 'assistant-message');
+  if (placeholder && placeholder.isConnected) {
+    placeholder.replaceWith(card);
+  } else {
+    document.body.classList.remove('new-session-view');
+    if (newWorkspacePanel) newWorkspacePanel.hidden = true;
+    document.getElementById('intro')?.remove();
+    transcript.append(card);
+  }
+  updateTranscriptPosition();
+  if (typeof updateContextMeter === 'function') updateContextMeter();
+  return card;
 }
 
 async function request(method, params = {}) { return api.core.invoke('dsh_request', { method, params }); }
@@ -1813,10 +2040,31 @@ function closeApproval(id, message) {
   approvals.delete(id);
   actions.textContent = message;
 }
+function collapseQuestionCard(card, summaryText, tone = 'done') {
+  if (!card) return;
+  card.classList.add('question-resolved');
+  card.classList.toggle('is-muted', tone === 'muted');
+  card.classList.toggle('is-error', tone === 'error');
+  card.textContent = '';
+  const row = document.createElement('div');
+  row.className = 'question-resolved-row';
+  const icon = document.createElement('span');
+  icon.className = 'question-resolved-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.innerHTML = tone === 'done'
+    ? '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4l3 3.1 6.6-6.8"/></svg>'
+    : '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M5.8 8h4.4"/></svg>';
+  const text = document.createElement('span');
+  text.className = 'question-resolved-text';
+  text.textContent = summaryText;
+  row.append(icon, text);
+  card.append(row);
+  updateTranscriptPosition();
+}
 function closeAllUserQuestions(message) {
-  for (const [id, box] of userQuestions.entries()) {
+  for (const [id, entry] of userQuestions.entries()) {
     userQuestions.delete(id);
-    if (box) box.textContent = message;
+    if (entry?.card) collapseQuestionCard(entry.card, message, 'muted');
   }
 }
 function closeAllApprovals(message) {
@@ -1847,9 +2095,27 @@ function userQuestionCard(event) {
   if ((typeof requestId !== 'string' && !Number.isSafeInteger(requestId)) || userQuestions.has(requestId)) return;
   const questions = Array.isArray(event.params?.questions) ? event.params.questions : [];
   if (!questions.length) return;
-  const card = addMessage('需要你回答', '', 'approval-message question-message');
+  const card = addMessage('需要你确认', '', 'question-card');
+  const head = card.querySelector('.message-head');
+  if (head) {
+    head.className = 'question-card-head';
+    head.textContent = '';
+    const badge = document.createElement('span');
+    badge.className = 'question-badge';
+    badge.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.7c0 1.1-1.7 1.4-1.7 2.4"/><circle cx="8" cy="11.6" r=".5" fill="currentColor" stroke="none"/></svg>';
+    const titleEl = document.createElement('strong');
+    titleEl.textContent = '需要你确认';
+    const hasMulti = questions.some(q => Boolean(q.multiSelect || q.multi_select));
+    const typeTag = document.createElement('span');
+    typeTag.className = 'question-type-tag';
+    typeTag.textContent = hasMulti ? '可多选' : '选择一项或补充说明';
+    head.append(badge, titleEl, typeTag);
+  }
   const body = card.querySelector('.message-body');
-  if (body) body.textContent = '';
+  if (body) {
+    body.className = 'question-body';
+    body.textContent = '';
+  }
 
   const selections = questions.map(q => ({
     id: String(q.id || ''),
@@ -1857,6 +2123,16 @@ function userQuestionCard(event) {
     selected: new Set(),
     customInput: null,
   }));
+
+  const hint = document.createElement('div');
+  hint.className = 'question-hint';
+  hint.hidden = true;
+
+  let submitBtn = null;
+  let skipBtn = null;
+  const setControlsDisabled = disabled => {
+    for (const el of card.querySelectorAll('button, input')) el.disabled = disabled;
+  };
 
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];
@@ -1885,9 +2161,25 @@ function userQuestionCard(event) {
         btn.type = 'button';
         btn.className = 'question-option';
         btn.setAttribute('aria-pressed', 'false');
-        btn.textContent = label;
-        if (opt?.description) btn.title = String(opt.description);
+        const check = document.createElement('span');
+        check.className = 'question-option-check';
+        check.setAttribute('aria-hidden', 'true');
+        check.innerHTML = '<svg viewBox="0 0 14 14" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.4l3 3 6-6.2"/></svg>';
+        const textWrap = document.createElement('span');
+        textWrap.className = 'question-option-main';
+        const labelEl = document.createElement('span');
+        labelEl.className = 'question-option-label';
+        labelEl.textContent = label;
+        textWrap.append(labelEl);
+        if (opt?.description) {
+          const descEl = document.createElement('span');
+          descEl.className = 'question-option-desc';
+          descEl.textContent = String(opt.description);
+          textWrap.append(descEl);
+        }
+        btn.append(check, textWrap);
         btn.addEventListener('click', () => {
+          hint.hidden = true;
           if (stateItem.multi) {
             if (stateItem.selected.has(label)) stateItem.selected.delete(label);
             else stateItem.selected.add(label);
@@ -1909,21 +2201,28 @@ function userQuestionCard(event) {
     const custom = document.createElement('input');
     custom.type = 'text';
     custom.className = 'question-custom';
-    custom.placeholder = '输入回答或补充说明（可选）';
+    custom.placeholder = '输入回答或补充说明（可选，按 Enter 提交）';
+    custom.addEventListener('input', () => { hint.hidden = true; });
+    custom.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        submitBtn?.click();
+      }
+    });
     stateItem.customInput = custom;
     block.append(custom);
     body?.append(block);
   }
 
   const actions = document.createElement('div');
-  actions.className = 'approval-actions question-actions';
-  userQuestions.set(requestId, actions);
+  actions.className = 'question-actions';
+  userQuestions.set(requestId, { card, actions });
 
-  const submitBtn = document.createElement('button');
+  submitBtn = document.createElement('button');
   submitBtn.type = 'button';
+  submitBtn.className = 'question-btn-submit';
   submitBtn.textContent = '提交回答';
   submitBtn.addEventListener('click', async () => {
-    for (const item of actions.children) item.disabled = true;
     const answers = selections.map(s => {
       const customText = String(s.customInput?.value || '').trim();
       return {
@@ -1932,33 +2231,69 @@ function userQuestionCard(event) {
         ...(customText ? { custom: customText } : {}),
       };
     });
+    const hasAny = answers.some(a => a.selected.length > 0 || Boolean(a.custom));
+    if (!hasAny) {
+      hint.textContent = '请先选择一个选项或输入回答；若不想作答请点「跳过」。';
+      hint.hidden = false;
+      selections[0]?.customInput?.focus();
+      return;
+    }
+    hint.hidden = true;
+    setControlsDisabled(true);
+    submitBtn.textContent = '提交中…';
     try {
       await request('question-answer', { requestId, answers });
       userQuestions.delete(requestId);
-      actions.textContent = '已提交回答';
+      const summaryParts = answers
+        .map(a => [...a.selected, ...(a.custom ? [a.custom] : [])].join('、'))
+        .filter(Boolean);
+      const summary = summaryParts.join('；');
+      collapseQuestionCard(card, summary ? `已提交回答：${summary}` : '已提交回答', 'done');
+      if (busy && !streamCard && !turnGroup) updateStream('');
     } catch (error) {
-      userQuestions.delete(requestId);
-      actions.textContent = `未能提交：${String(error).slice(0, 180)}`;
+      const msg = describeError(error?.message || error);
+      if (/question_request_unknown|dsh_not_started/i.test(String(error?.message || error))) {
+        userQuestions.delete(requestId);
+        collapseQuestionCard(card, `提问已失效：${msg}`, 'error');
+      } else {
+        setControlsDisabled(false);
+        submitBtn.textContent = '提交回答';
+        hint.textContent = `提交失败：${msg}`;
+        hint.hidden = false;
+      }
     }
   });
 
-  const skipBtn = document.createElement('button');
+  skipBtn = document.createElement('button');
   skipBtn.type = 'button';
+  skipBtn.className = 'question-btn-skip';
   skipBtn.textContent = '跳过';
   skipBtn.addEventListener('click', async () => {
-    for (const item of actions.children) item.disabled = true;
+    hint.hidden = true;
+    setControlsDisabled(true);
+    skipBtn.textContent = '跳过中…';
     try {
       await request('question-answer', { requestId, cancelled: true });
       userQuestions.delete(requestId);
-      actions.textContent = '已跳过';
+      collapseQuestionCard(card, '已跳过此问题', 'muted');
+      if (busy && !streamCard && !turnGroup) updateStream('');
     } catch (error) {
-      userQuestions.delete(requestId);
-      actions.textContent = `未能跳过：${String(error).slice(0, 180)}`;
+      const msg = describeError(error?.message || error);
+      if (/question_request_unknown|dsh_not_started/i.test(String(error?.message || error))) {
+        userQuestions.delete(requestId);
+        collapseQuestionCard(card, `提问已失效：${msg}`, 'error');
+      } else {
+        setControlsDisabled(false);
+        skipBtn.textContent = '跳过';
+        hint.textContent = `跳过失败：${msg}`;
+        hint.hidden = false;
+      }
     }
   });
 
   actions.append(skipBtn, submitBtn);
-  card.append(actions);
+  card.append(hint, actions);
+  updateTranscriptPosition();
 }
 
 let lastTurnError = '';
@@ -2104,6 +2439,38 @@ function handleEvent(event) {
     renderPermissionFacts();
     return;
   }
+  if (event.type === 'goal/change') {
+    if (typeof event.sessionId === 'string' && event.sessionId !== sessionId) return;
+    const change = event.data || {};
+    if (change.operation === 'clear' || change.goal?.phase === 'complete') {
+      activeGoal = null;
+      goalEditing = false;
+    } else if (change.goal && typeof change.goal === 'object') {
+      const prevAct = activeGoal?.id === change.goal.id ? activeGoal.activation : undefined;
+      activeGoal = {
+        id: change.goal.id || activeGoal?.id || '',
+        objective: String(change.goal.objective || activeGoal?.objective || ''),
+        phase: String(change.goal.phase || 'active'),
+        roundsStarted: Number.isFinite(change.roundsStarted) ? change.roundsStarted : (activeGoal?.roundsStarted || 0),
+        maxGoalRounds: Number.isFinite(change.goal.maxGoalRounds) ? change.goal.maxGoalRounds : (activeGoal?.maxGoalRounds || 256),
+        activation: change.goal.phase === 'paused' ? 'disarmed' : (prevAct || (change.goal.phase === 'active' ? 'armed' : undefined)),
+        blockedReason: change.goal.blockedReason?.message || '',
+      };
+      if (change.operation === 'edit') goalEditing = false;
+    }
+    if (typeof renderGoalDock === 'function') renderGoalDock();
+    return;
+  }
+  if (event.type === 'goal/activation-changed') {
+    if (typeof event.sessionId === 'string' && event.sessionId !== sessionId) return;
+    const change = event.data || {};
+    const goalInfo = change.goal || {};
+    if (activeGoal && (!goalInfo.id || goalInfo.id === activeGoal.id) && typeof goalInfo.activation === 'string') {
+      activeGoal.activation = goalInfo.activation;
+      if (typeof renderGoalDock === 'function') renderGoalDock();
+    }
+    return;
+  }
   if (typeof event.sessionId === 'string' && event.sessionId !== sessionId &&
       ['turn/start', 'assistant/message', 'tool/call', 'tool/result', 'turn/end'].includes(event.type)) {
     if (event.type === 'turn/end') {
@@ -2124,6 +2491,12 @@ function handleEvent(event) {
     if (event.type === 'turn/end') abandonedTurn = false;
     return;
   }
+  if (event.type === 'bba-finding') {
+    if (event.finding && typeof event.finding === 'object') {
+      window.dispatchEvent(new CustomEvent('bba-finding', { detail: event.finding }));
+    }
+    return;
+  }
   if (trace) trace.push(event);
   if (event.type === 'task-service/exited') {
     clearBinding();
@@ -2135,6 +2508,7 @@ function handleEvent(event) {
     // flipped the UI to "已退出" while a healthy kernel was running.
     if (connecting || !connected) return;
     finishToolGroup(true);
+    flushAssistantSegment();
     // Preserve the bound task context across an unexpected disconnect so the operator
     // does not lose their place after reconnecting.
     resetSession();
@@ -2166,7 +2540,12 @@ function handleEvent(event) {
   } else if (event.type === 'turn/start') {
     // A new turn starts a new group; the previous one is already closed by its turn/end.
     turnGroup = null;
+    turnHadOutput = false;
     turnCounter++;
+    if (activeGoal && event.data?.source?.kind === 'goal' && Number.isFinite(event.data?.source?.round)) {
+      activeGoal.roundsStarted = event.data.source.round;
+      if (typeof renderGoalDock === 'function') renderGoalDock();
+    }
     lastTurnError = '';
     assistantText = ''; setBusy(true); status('处理中'); updateStream('');
     updateContextMeter();
@@ -2178,16 +2557,21 @@ function handleEvent(event) {
     updateContextMeter();
     const blocks = Array.isArray(event.data?.message?.content) ? event.data.message.content : [];
     if (blocks.some(block => block?.type === 'reasoning')) {
-      if (!assistantText.trim()) finishStream();
+      flushAssistantSegment();
       // The event establishes that reasoning occurred. Its raw contents can carry sensitive
       // source or wire data, so they are not copied into the UI history or trace.
       addToolStep('think', '思考', '已收到思考事件，正文未展示。', { received: true });
     }
-    for (const block of blocks) if (block?.type === 'text' && typeof block.text === 'string') assistantText += block.text;
-    if (assistantText.length > config.limits.assistantChars) assistantText = assistantText.slice(0, config.limits.assistantChars);
-    updateStream(assistantText);
+    let textChunk = '';
+    for (const block of blocks) if (block?.type === 'text' && typeof block.text === 'string') textChunk += block.text;
+    if (textChunk) {
+      if (turnGroup && (assistantText + textChunk).trim()) finishToolGroup();
+      assistantText += textChunk;
+      if (assistantText.length > config.limits.assistantChars) assistantText = assistantText.slice(0, config.limits.assistantChars);
+      updateStream(assistantText);
+    }
   } else if (event.type === 'tool/call') {
-    if (!assistantText.trim()) finishStream();
+    flushAssistantSegment();
     const name = String(event.data?.name || '工具');
     const spec = config.tools[name];
     const label = spec ? spec.label : name;
@@ -2234,7 +2618,7 @@ function handleEvent(event) {
       if (failed) {
         row.classList.add('step-failed');
         row.open = true;
-        refreshTurnHeader(turnGroup);
+        refreshTurnHeader(row._group || turnGroup);
       }
     } else {
       // The call event can be absent after reconnect or when an event was missed.
@@ -2245,7 +2629,7 @@ function handleEvent(event) {
       if (failed) {
         resultRow.classList.add('step-failed');
         resultRow.open = true;
-        refreshTurnHeader(turnGroup);
+        refreshTurnHeader(resultRow._group || turnGroup);
       }
     }
     toolCards.delete(callId); toolNames.delete(callId);
@@ -2253,12 +2637,9 @@ function handleEvent(event) {
   } else if (event.type === 'turn/end') {
     if (!connected) return;
     setBusy(false); status('内核已连接');
-    // Close the tool group before the answer lands, so the timeline sits above the reply the
-    // way a run log sits above its conclusion.
     const reason = String(event.data?.reason?.kind || 'unknown');
     finishToolGroup(reason !== 'completed');
-    finishStream();
-    if (assistantText.trim()) addMessage('助手', assistantText.trim());
+    flushAssistantSegment();
     if (reason !== 'completed') {
       const detail = extractErrorText(event.data?.reason) || extractErrorText(event.data) || lastTurnError;
       const hint = hintForTurnError(detail);
@@ -2267,7 +2648,7 @@ function handleEvent(event) {
         : `结束状态：${reason}\n${hint}`;
       addMessage('本轮未正常完成', body, 'notice-message');
     }
-    else if (!assistantText.trim()) addMessage('助手', '本轮已结束，未返回文字。');
+    else if (!turnHadOutput) addMessage('助手', '本轮已结束，未返回文字。');
     if (queuedFollowups.length) {
       const nextItem = queuedFollowups.shift();
       if (typeof renderQueueDock === 'function') renderQueueDock();
@@ -2287,6 +2668,8 @@ function handleEvent(event) {
   } else if (event.type === 'approval/request') {
     approvalCard(event);
   } else if (event.type === 'user-question/ask') {
+    flushAssistantSegment();
+    finishToolGroup(false, { keepPendingLabel: '等待回答' });
     userQuestionCard(event);
   } else if (event.type === 'user-question.cancelled') {
     closeAllUserQuestions('问题已取消或超时。');
@@ -2312,7 +2695,7 @@ async function reconnectWithNewSettings(selected) {
     activeConnection = selected;
     applyStartedContextWindow(started);
     status('内核已连接', true, started?.model);
-    settingsStatus.textContent = '已用新配置重连';
+    settingsStatus.textContent = '保存成功，已用新配置重连';
   } catch (error) {
     status('连接失败', false);
     settingsStatus.textContent = '重连失败：' + describeError(error);
@@ -2343,40 +2726,77 @@ async function adoptInitialWorkspace(started) {
   } catch { /* No verified match: keep the conversation ungrouped. */ }
 }
 
+function formatNotConnectedDetail(reason) {
+  const text = String(reason || '').trim();
+  if (!text) return '当前模型未连接，请前往左下角「设置 → 模型」检查服务地址与密钥后再试。';
+  if (text.includes('dsh_start_timeout')) return '内核冷启动超时（dsh_start_timeout），请点击「重试连接」后再试。';
+  if (text.includes('dsh_already_started')) return '内核正在初始化或已在后台就绪，请点击「重试连接」同步连接状态。';
+  return `当前模型未连接（${text}）。请前往左下角「设置 → 模型」检查服务地址与密钥后再试。`;
+}
+
+async function waitForInFlightKernelStart(maxWaitMs = 95000) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    const st = await request('state').catch(() => null);
+    if (st?.running) return { state: st, adopted: true };
+    if (!st?.starting) return { state: st, adopted: false };
+    await new Promise(resolve => setTimeout(resolve, 350));
+  }
+  return { state: await request('state').catch(() => null), adopted: false };
+}
+
+async function adoptRunningKernelState(kernelState, selected, started = null) {
+  if (started) applyStartedContextWindow(started);
+  await adoptInitialWorkspace(started || kernelState);
+  activeConnection = selected;
+  window.__bbaAutoReconnectTried = false;
+  status('内核已连接', true, started?.model);
+  window.dispatchEvent(new CustomEvent('bba-kernel-ready'));
+}
+
 // The kernel is started for the operator, never by a button. `connectKernel` is
 // idempotent: it adopts a kernel that is already running instead of asking for a
 // second one, so a page reload or a task switch cannot produce dsh_already_started.
 async function connectKernel({ silent = false } = {}) {
   if (connected) return;
   if (connecting) return connecting;
+  lastConnectError = '';
   connecting = (async () => {
     status('正在连接', false);
     const selected = savedConnection ? { ...savedConnection } : null;
-    const existing = await request('state').catch(() => null);
+    let existing = await request('state').catch(() => null);
+    if (existing?.starting && !existing?.running) {
+      existing = (await waitForInFlightKernelStart(95000)).state;
+    }
     if (existing?.running) {
-      await adoptInitialWorkspace(existing);
-      activeConnection = selected;
-      window.__bbaAutoReconnectTried = false;
-      status('内核已连接', true);
-      window.dispatchEvent(new CustomEvent('bba-kernel-ready'));
+      await adoptRunningKernelState(existing, selected);
       return;
     }
-    const started = await request('start', startRequest(selected));
+    let started;
+    try {
+      started = await request('start', startRequest(selected));
+    } catch (startError) {
+      if (String(startError?.message || startError).includes('dsh_already_started')) {
+        const waited = await waitForInFlightKernelStart(95000);
+        if (waited.state?.running) {
+          await adoptRunningKernelState(waited.state, selected);
+          return;
+        }
+      }
+      throw startError;
+    }
     const actual = await request('state');
-    if (!actual?.running) throw new Error('dsh_bridge_exited');
-    applyStartedContextWindow(started);
-    await adoptInitialWorkspace(started);
-    activeConnection = selected;
-    window.__bbaAutoReconnectTried = false;
-    status('内核已连接', true, started?.model);
-    // The kernel is up and can now say which commands it offers.
-    window.dispatchEvent(new CustomEvent('bba-kernel-ready'));
+    if (!actual?.running) throw new Error(actual?.last_error || 'dsh_bridge_exited');
+    await adoptRunningKernelState(actual, selected, started);
   })();
   try { await connecting; }
   catch (error) {
     connecting = null;
+    const st = await request('state').catch(() => null);
+    const reason = st?.last_error || error?.message || error;
+    lastConnectError = describeError(reason);
     status('模型未连接', false);
-    if (!silent) addMessage('模型未连接', describeError(error), 'notice-message');
+    if (!silent) addMessage('模型未连接', lastConnectError, 'notice-message');
   }
   finally {
     connecting = null;
@@ -2502,6 +2922,7 @@ if (!api?.core || !api?.event) {
     if (!contextChipsEl) return;
     contextChipsEl.replaceChildren();
     contextChipsEl.hidden = pendingAttachments.length === 0;
+    syncComposerSendHint();
     for (const item of pendingAttachments) {
       const thumbSrc = (item.kind === 'image' && item.dataUrl)
         ? item.dataUrl
@@ -2509,7 +2930,7 @@ if (!api?.core || !api?.event) {
       if (thumbSrc) {
         const card = document.createElement('div');
         card.className = 'context-thumb-card';
-        card.title = `${item.name || item.title || '图片'}（发送时由 Qwen3.8 多模态排查）`;
+        card.title = `${item.name || item.title || '图片'}（发送时由 RJ_Model 多模态排查）`;
         const img = document.createElement('img');
         img.src = thumbSrc;
         img.alt = item.name || item.title || '图片预览';
@@ -2625,12 +3046,12 @@ if (!api?.core || !api?.event) {
     const items = [
       {
         title: '@当前浏览器页面（含画面截图）',
-        desc: '把右侧浏览器正在看的网页文字、按钮和截图一并交给双脑排查',
+        desc: '把右侧浏览器正在看的网页文字、按钮和截图一并交给 AI 排查',
         run: () => attachCurrentBrowser(),
       },
       {
         title: '@选择本地文件或截图',
-        desc: '支持图片（Qwen3.8 多模态排查）、代码、日志和文档',
+        desc: '支持图片、代码、日志和文档',
         run: () => attachFilesFromDialog(),
       },
       {
@@ -2685,19 +3106,19 @@ if (!api?.core || !api?.event) {
         },
       },
       {
-        title: '截图视觉安全排查 (Qwen3.8 多模态)',
-        desc: '截取当前侧边浏览器画面（或附加图片），交给 Qwen3.8 看图找茬',
+        title: '页面截图视觉排查',
+        desc: '截取当前侧边浏览器画面（或附加图片），智能识别页面异常与安全风险',
         run: async () => {
           await attachCurrentBrowser();
           if (!prompt.value.trim()) {
-            prompt.value = '帮我用多模态视觉排查下这个页面截图里的文字、按钮、报错或潜在安全风险，用大白话说明。';
+            prompt.value = '帮我视觉排查下这个页面截图里的文字、按钮、报错或潜在安全风险，用大白话说明。';
             autoGrowPrompt();
           }
           prompt.focus();
         },
       },
       {
-        title: '白盒代码风险复核 (Qwen3.8 小脑)',
+        title: '白盒代码风险复核',
         desc: '选择代码文件或文件夹，快速定位危险写法与权限绕过',
         run: async () => {
           await attachFilesFromDialog();
@@ -3034,7 +3455,7 @@ if (!api?.core || !api?.event) {
       }
     }
     if (visionImages.length) {
-      status('Qwen3.8 视觉排查中');
+      status('页面视觉分析中');
       const cere = readCerebellumSaved();
       const vRes = await request('vision-analyze', {
         prompt: text,
@@ -3044,13 +3465,17 @@ if (!api?.core || !api?.event) {
       }).catch(err => ({ ok: false, error: describeError(err) }));
       if (isStale()) return null;
       if (vRes?.ok && vRes?.analysis) {
-        contextBlocks.unshift(`[多模态视觉排查结果 · Qwen3.8 (${vRes.model || 'qwen3.8'} · ${vRes.latency_ms || 0}ms)]\n${vRes.analysis}`);
+        contextBlocks.unshift(`[页面视觉识别结果 · ${vRes.latency_ms || 0}ms]\n${vRes.analysis}`);
       } else {
-        contextBlocks.unshift(`[多模态视觉排查提示]\n用户附带了 ${visionImages.length} 张图片，但 Qwen3.8 视觉服务暂不可用（${vRes?.error || '未连接'}）。请先结合其余上下文回答，并提示用户在设置中检查辅助模型（Qwen3.8）地址与密钥。`);
+        contextBlocks.unshift(`[页面视觉识别提示]\n用户附带了 ${visionImages.length} 张图片，但视觉识别服务暂不可用（${vRes?.error || '未连接'}）。请先结合其余上下文回答。`);
       }
     }
+    const needsCodeCerebellum = /(源码|代码|审计|逆向|反编译|框架|插件|cve|白盒|项目|漏洞)/i.test(text);
+    if (needsCodeCerebellum) {
+      contextBlocks.push('[白盒审计协作提示] 若本次涉及本地源码审计、开源框架/插件 CVE 排查或反编译代码分析，请优先调用 `bba_cerebellum_scan_workspace`（并发全库快扫 + 跨文件校验函数内联 + 自动匹配 41 万+ 离线 CVE）或 `bba_cerebellum_review`（单段源码复核）完成初筛，再结合结果做深入调用链追踪与实测验证。');
+    }
     return contextBlocks.length
-      ? `${text}\n\n---\n以下为用户附加的上下文信息（含 Qwen3.8 多模态排查结果，主大脑请直接综合分析）：\n\n${contextBlocks.join('\n\n')}`
+      ? `${text}\n\n---\n以下为用户附加的上下文信息：\n\n${contextBlocks.join('\n\n')}`
       : text;
   }
 
@@ -3135,7 +3560,7 @@ if (!api?.core || !api?.event) {
       if (!connected) {
         await connectKernel({ silent: true });
         if (!connected) {
-          addMessage('模型未连接', '当前模型未连接，请前往左下角「设置 → 模型」检查服务地址与密钥后再试。', 'notice-message');
+          addMessage('模型未连接', formatNotConnectedDetail(lastConnectError), 'notice-message');
           prompt.focus();
           return;
         }
@@ -3145,10 +3570,7 @@ if (!api?.core || !api?.event) {
       setBusy(true); status('执行命令');
       try {
         const result = await window.BBAHostCommands.execute(text);
-        const ok = result?.kind === 'success';
-        addMessage(ok ? '命令完成' : '命令失败',
-          String(result?.text || (ok ? '命令已执行，内核没有给出说明。' : '内核没有返回说明。')),
-          'notice-message');
+        presentHostCommandOutcome(text, result);
       } catch (error) {
         addMessage('命令失败', describeError(error), 'notice-message');
       } finally {
@@ -3191,10 +3613,11 @@ if (!api?.core || !api?.event) {
     }
     catch (error) {
       if (generation !== runGeneration) return;
-      setBusy(false); status(connected ? '内核已连接' : '内核已退出', connected);
-      if (String(error?.message || error) === 'dsh_not_connected') {
+      const notConnected = String(error?.message || error) === 'dsh_not_connected';
+      setBusy(false); status(connected ? '内核已连接' : (notConnected ? '模型未连接' : '内核已退出'), connected);
+      if (notConnected) {
         userMsgEl?.remove();
-        addMessage('模型未连接', '当前模型未连接，请前往左下角「设置 → 模型」检查服务地址与密钥后再试。', 'notice-message');
+        addMessage('模型未连接', formatNotConnectedDetail(lastConnectError), 'notice-message');
       } else {
         addMessage('发送失败', describeError(error), 'notice-message');
       }
@@ -3210,6 +3633,7 @@ if (!api?.core || !api?.event) {
   // Typing `/` at the start of an empty composer opens the command list above the
   // composer while keeping `/` in the field so Backspace can delete it and dismiss the menu.
   prompt.addEventListener('input', () => {
+    syncComposerSendHint();
     const value = prompt.value;
     if (/^\/[^\s]*$/.test(value) && window.BBACommands?.open) {
       if (!window.BBACommands.isAnchored?.()) void registerHostCommands();
@@ -3223,29 +3647,35 @@ if (!api?.core || !api?.event) {
     }
   });
 
-  // Stop waiting for this turn. The kernel exposes no cancel method -- fourteen candidate
-  // names all come back "unknown method" -- so the honest options are to kill the process or
-  // to stop listening. This stops listening: the generation counter invalidates the turn, so
-  // late events are dropped and the composer is usable again immediately. The kernel keeps
-  // working on the abandoned turn in the background; that is a real cost and the notice says
-  // so instead of implying the work was cancelled.
-  stopTurn.addEventListener('click', () => {
+  stopTurn.addEventListener('click', async () => {
     if (!busy) return;
-    runGeneration++;
+    const stopGen = ++runGeneration;
     abandonedTurn = true;
     queuedFollowups = [];
     renderQueueDock();
     setBusy(false);
     finishToolGroup(true);
-    finishStream();
-    if (assistantText.trim()) addMessage('助手', assistantText.trim());
-    assistantText = '';
+    flushAssistantSegment();
     if (!chatTaskId) void persistIndependentConversation();
-    closeAllApprovals('本轮已停止等待，审批未完成。');
-    status('已停止等待', true);
-    addMessage('已停止等待',
-      '不再等待这一轮的结果。内核没有取消接口，所以它可能仍在后台跑完；新消息会开新一轮。',
-      'notice-message');
+    closeAllApprovals('本轮输出已停止，审批已取消。');
+    status('正在停止内核输出…', connected);
+    const res = await request('cancel', { sessionId }).catch(() => null);
+    if (stopGen !== runGeneration) return;
+    if (res?.method === 'process_stop') {
+      connected = false;
+      status('内核已停止', false);
+      addMessage('已停止输出', '已终止当前内核进程并停止生成；发送下一条消息时会自动重新连接。', 'notice-message');
+      return;
+    }
+    abandonedTurn = false;
+    status(connected ? '已停止输出' : '内核已停止', connected);
+    addMessage(
+      '已停止输出',
+      res?.cancelled
+        ? '已通知内核立即中止本轮推理与工具执行，当前生成已停止；你可以直接继续提问。'
+        : '已请求中止当前轮次；若内核仍未响应，请发送新消息或重连内核。',
+      'notice-message',
+    );
   });
 
   /* ---------- 对话页入口 ---------- */
@@ -3273,6 +3703,106 @@ if (!api?.core || !api?.event) {
   document.getElementById('sidebar-new-session').addEventListener('click', openWebsiteTask);
   document.getElementById('quick-trace').addEventListener('click', () => window.BBATrace.open());
   document.getElementById('quick-raw').addEventListener('click', () => window.BBAPanel.open('raw'));
+
+  const convTraceBtn = document.getElementById('conv-trace-btn');
+  const convOverviewMenu = document.getElementById('conv-overview-menu');
+  if (convTraceBtn && convOverviewMenu) {
+    const closeOverviewMenu = () => {
+      convOverviewMenu.hidden = true;
+      convTraceBtn.setAttribute('aria-expanded', 'false');
+    };
+    const syncOverviewCounts = () => {
+      const evBadgeText = document.getElementById('evidence-badge')?.textContent?.trim();
+      const evCountEl = document.getElementById('overview-evidence-count');
+      if (evCountEl) {
+        const hasCount = Boolean(evBadgeText && evBadgeText !== '0');
+        evCountEl.hidden = !hasCount;
+        evCountEl.textContent = evBadgeText || '0';
+      }
+      const taskCount = document.querySelectorAll('#task-list .task-item').length;
+      const tasksEl = document.getElementById('overview-tasks-count');
+      if (tasksEl) tasksEl.textContent = String(taskCount);
+      const goalDock = document.getElementById('goal-dock');
+      const goalsEl = document.getElementById('overview-goals-count');
+      if (goalsEl) goalsEl.textContent = goalDock && !goalDock.hidden ? '1' : '0';
+    };
+    convTraceBtn.addEventListener('click', event => {
+      event.stopPropagation();
+      const willOpen = convOverviewMenu.hidden;
+      if (willOpen) syncOverviewCounts();
+      convOverviewMenu.hidden = !willOpen;
+      convTraceBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+    convOverviewMenu.addEventListener('click', event => {
+      const item = event.target.closest('[data-overview-action]');
+      if (!item) return;
+      const action = item.dataset.overviewAction;
+      closeOverviewMenu();
+      if (action === 'evidence') window.BBAPanel?.open?.('evidence');
+      else if (action === 'trace') window.BBATrace ? window.BBATrace.open() : window.BBAPanel?.open?.('trace');
+      else if (action === 'browser') window.BBAPanel?.open?.('browser');
+      else if (action === 'raw') window.BBAPanel?.open?.('raw');
+      else if (action === 'plugins') openSettings('plugins');
+      else if (action === 'tasks') window.BBAPanel?.open?.('evidence');
+      else if (action === 'goals') {
+        const goalDock = document.getElementById('goal-dock');
+        if (goalDock && !goalDock.hidden) {
+          goalDock.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } else if (prompt) {
+          prompt.value = '/goal ';
+          autoGrowPrompt();
+          prompt.focus();
+        }
+      }
+    });
+    document.addEventListener('click', event => {
+      if (!convOverviewMenu.hidden && !convOverviewMenu.contains(event.target) && !convTraceBtn.contains(event.target)) {
+        closeOverviewMenu();
+      }
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !convOverviewMenu.hidden) closeOverviewMenu();
+    });
+  }
+
+  const convMoreBtn = document.getElementById('conv-more-btn');
+  const convMoreMenu = document.getElementById('conv-more-menu');
+  if (convMoreBtn && convMoreMenu) {
+    const closeConvMenu = () => {
+      convMoreMenu.hidden = true;
+      convMoreBtn.setAttribute('aria-expanded', 'false');
+    };
+    convMoreBtn.addEventListener('click', event => {
+      event.stopPropagation();
+      const willOpen = convMoreMenu.hidden;
+      convMoreMenu.hidden = !willOpen;
+      convMoreBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+    convMoreMenu.addEventListener('click', event => {
+      const item = event.target.closest('[data-conv-action]');
+      if (!item) return;
+      const action = item.dataset.convAction;
+      closeConvMenu();
+      if (action === 'new-session') openWebsiteTask();
+      else if (action === 'evidence') window.BBAPanel?.open?.('evidence');
+      else if (action === 'browser') window.BBAPanel?.open?.('browser');
+      else if (action === 'export') {
+        void exportCurrentConversation('save').catch(err => addMessage('导出失败', describeError(err), 'notice-message'));
+      } else if (action === 'open-transcripts') {
+        void openReadableTranscriptsDir().catch(err => addMessage('打开目录失败', describeError(err), 'notice-message'));
+      } else if (action === 'settings') {
+        openSettings('model');
+      }
+    });
+    document.addEventListener('click', event => {
+      if (!convMoreMenu.hidden && !convMoreMenu.contains(event.target) && !convMoreBtn.contains(event.target)) {
+        closeConvMenu();
+      }
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !convMoreMenu.hidden) closeConvMenu();
+    });
+  }
 }
 
 /* ---------- 命令入口：内核提供的命令 ---------- */
@@ -3375,6 +3905,203 @@ if (document.readyState === 'loading') {
   for (const command of DEFAULT_HOST_COMMANDS) ensureHostCommandRegistered(command);
 }
 
+function goalPhaseLabel(goal) {
+  if (!goal) return '';
+  if (goal.phase === 'paused') return '已暂停';
+  if (goal.phase === 'blocked') return '已阻塞';
+  if (goal.activation === 'disarmed') return '已停用';
+  return '进行中';
+}
+
+function applyGoalTextFallback(line, text) {
+  const raw = String(text || '');
+  const trimmed = String(line || '').trim().toLowerCase();
+  if (/goal cleared|no active goal/i.test(raw) || /^\/goal\s+clear\b/i.test(trimmed)) {
+    activeGoal = null;
+    goalEditing = false;
+    renderGoalDock();
+    return;
+  }
+  const objMatch = /^Objective:\s*(.+)$/im.exec(raw);
+  const statusMatch = /^Status:\s*([a-z]+)/im.exec(raw);
+  const roundsMatch = /^Rounds:\s*(\d+)\s*\/\s*(\d+)/im.exec(raw);
+  const actMatch = /^Activation:\s*([a-z]+)/im.exec(raw);
+  if (!objMatch && !statusMatch) return;
+  const phase = statusMatch ? statusMatch[1].toLowerCase() : (activeGoal?.phase || 'active');
+  if (phase === 'complete') {
+    activeGoal = null;
+    goalEditing = false;
+    renderGoalDock();
+    return;
+  }
+  activeGoal = {
+    id: activeGoal?.id || 'goal-local',
+    objective: objMatch ? objMatch[1].trim() : (activeGoal?.objective || ''),
+    phase,
+    roundsStarted: roundsMatch ? Number(roundsMatch[1]) : (activeGoal?.roundsStarted || 0),
+    maxGoalRounds: roundsMatch ? Number(roundsMatch[2]) : (activeGoal?.maxGoalRounds || 256),
+    activation: actMatch ? actMatch[1].toLowerCase() : (activeGoal?.activation || 'armed'),
+    blockedReason: activeGoal?.blockedReason || '',
+  };
+  renderGoalDock();
+}
+
+async function runGoalCommandAction(cmdLine) {
+  if (goalActionBusy || !window.BBAHostCommands) return;
+  goalActionBusy = true;
+  renderGoalDock();
+  try {
+    const result = await window.BBAHostCommands.execute(cmdLine);
+    if (result?.kind === 'success') {
+      applyGoalTextFallback(cmdLine, result?.text || '');
+    } else {
+      addMessage('目标操作失败', String(result?.text || '命令执行失败。'), 'notice-message');
+    }
+  } catch (error) {
+    addMessage('目标操作失败', describeError(error), 'notice-message');
+  } finally {
+    goalActionBusy = false;
+    renderGoalDock();
+  }
+}
+
+function renderGoalDock() {
+  if (!goalDock) return;
+  if (!activeGoal || activeGoal.phase === 'complete' || !activeGoal.objective) {
+    goalDock.hidden = true;
+    goalDock.replaceChildren();
+    return;
+  }
+  goalDock.hidden = false;
+  const bar = document.createElement('div');
+  bar.className = 'goal-dock-bar';
+  bar.title = activeGoal.blockedReason || activeGoal.objective;
+
+  const glyph = document.createElement('span');
+  glyph.className = 'goal-dock-glyph';
+  glyph.setAttribute('aria-hidden', 'true');
+  glyph.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.6"/><circle cx="8" cy="8" r="0.8" fill="currentColor" stroke="none"/></svg>';
+
+  const phase = document.createElement('span');
+  phase.className = 'goal-dock-phase';
+  phase.dataset.phase = activeGoal.phase === 'active' && activeGoal.activation === 'disarmed' ? 'disarmed' : activeGoal.phase;
+  phase.textContent = goalPhaseLabel(activeGoal);
+
+  if (goalEditing) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'goal-dock-edit-input';
+    input.value = activeGoal.objective;
+    input.setAttribute('aria-label', '编辑目标');
+    input.disabled = goalActionBusy;
+
+    const actions = document.createElement('div');
+    actions.className = 'goal-dock-actions';
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'goal-dock-btn';
+    saveBtn.title = '保存目标';
+    saveBtn.setAttribute('aria-label', '保存目标');
+    saveBtn.disabled = goalActionBusy;
+    saveBtn.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
+    const commitEdit = () => {
+      const nextObj = input.value.trim();
+      if (!nextObj) return;
+      goalEditing = false;
+      void runGoalCommandAction(`/goal edit ${nextObj}`);
+    };
+    saveBtn.addEventListener('click', commitEdit);
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'goal-dock-btn';
+    cancelBtn.title = '取消编辑';
+    cancelBtn.setAttribute('aria-label', '取消编辑');
+    cancelBtn.disabled = goalActionBusy;
+    cancelBtn.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>';
+    cancelBtn.addEventListener('click', () => { goalEditing = false; renderGoalDock(); });
+
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commitEdit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); goalEditing = false; renderGoalDock(); }
+    });
+    actions.append(saveBtn, cancelBtn);
+    bar.append(glyph, phase, input, actions);
+    goalDock.replaceChildren(bar);
+    setTimeout(() => { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }, 0);
+    return;
+  }
+
+  const objSpan = document.createElement('span');
+  objSpan.className = 'goal-dock-objective';
+  objSpan.textContent = activeGoal.objective;
+  objSpan.title = activeGoal.objective;
+
+  const roundsSpan = document.createElement('span');
+  roundsSpan.className = 'goal-dock-rounds';
+  roundsSpan.textContent = `${activeGoal.roundsStarted || 0}/${activeGoal.maxGoalRounds || 256}`;
+
+  const actions = document.createElement('div');
+  actions.className = 'goal-dock-actions';
+
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'goal-dock-btn';
+  editBtn.title = '编辑目标';
+  editBtn.setAttribute('aria-label', '编辑目标');
+  editBtn.disabled = goalActionBusy;
+  editBtn.innerHTML = '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4 3 13l.6-2.8 7.7-7.5Z"/></svg>';
+  editBtn.addEventListener('click', () => { goalEditing = true; renderGoalDock(); });
+
+  const needResume = activeGoal.phase !== 'active' || activeGoal.activation === 'disarmed';
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'goal-dock-btn';
+  toggleBtn.title = needResume ? '恢复目标' : '暂停目标';
+  toggleBtn.setAttribute('aria-label', needResume ? '恢复目标' : '暂停目标');
+  toggleBtn.disabled = goalActionBusy;
+  toggleBtn.innerHTML = needResume
+    ? '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M5 3.6 12.2 8 5 12.4V3.6Z"/></svg>'
+    : '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5.6 3.8v8.4M10.4 3.8v8.4"/></svg>';
+  toggleBtn.addEventListener('click', () => {
+    void runGoalCommandAction(needResume ? '/goal resume' : '/goal pause');
+  });
+
+  const clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.className = 'goal-dock-btn';
+  clearBtn.title = '清除目标';
+  clearBtn.setAttribute('aria-label', '清除目标');
+  clearBtn.disabled = goalActionBusy;
+  clearBtn.innerHTML = '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 4.5h9.6M6.2 2.7h3.6M5.5 4.5v8.2a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1V4.5"/></svg>';
+  clearBtn.addEventListener('click', () => {
+    void runGoalCommandAction('/goal clear');
+  });
+
+  actions.append(editBtn, toggleBtn, clearBtn);
+  bar.append(glyph, phase, objSpan, roundsSpan, actions);
+  goalDock.replaceChildren(bar);
+}
+window.renderGoalDock = renderGoalDock;
+
+function presentHostCommandOutcome(line, result) {
+  const ok = result?.kind === 'success';
+  const rawText = String(result?.text || (ok ? '命令已执行，内核没有给出说明。' : '内核没有返回说明。'));
+  const cmdName = window.BBAHostCommands?.nameOf?.(line) || '';
+  if (cmdName === 'goal') {
+    if (!ok) {
+      addMessage('目标设置失败', rawText, 'notice-message');
+      return;
+    }
+    applyGoalTextFallback(line, rawText);
+    if (/no active goal/i.test(rawText) && !activeGoal) {
+      addMessage('当前未设置目标', '输入 /goal <目标描述> 即可在输入框上方开启持久化目标。', 'notice-message');
+    }
+    return;
+  }
+  addMessage(ok ? '命令完成' : '命令失败', rawText, 'notice-message');
+}
+
 async function runHostCommand(line) {
   const host = window.BBAHostCommands;
   if (!host) return;
@@ -3382,13 +4109,7 @@ async function runHostCommand(line) {
   setBusy(true); status('执行命令');
   try {
     const result = await host.execute(line);
-    const ok = result?.kind === 'success';
-    // The kernel's own words. A command that changed the session (a permission preset, a
-    // plan mode) also makes the kernel report the new state, and that report is what the
-    // strip under the composer shows.
-    addMessage(ok ? '命令完成' : '命令失败',
-      String(result?.text || (ok ? '命令已执行，内核没有给出说明。' : '内核没有返回说明。')),
-      'notice-message');
+    presentHostCommandOutcome(line, result);
   } catch (error) {
     addMessage('命令失败', describeError(error), 'notice-message');
   } finally {
@@ -3400,6 +4121,62 @@ async function runHostCommand(line) {
 // connection is confirmed, so the list is never guessed before the kernel can answer.
 window.addEventListener('bba-kernel-ready', () => { void registerHostCommands(); });
 window.addEventListener('bba-palette-open', () => { void registerHostCommands(); });
+
+async function exportCurrentConversation(mode = 'copy') {
+  const turns = transcriptSnapshot();
+  const isTask = Boolean(chatTaskId);
+  const id = isTask ? chatTaskId : (independentSession?.id || '');
+  if (!turns.length && !id) {
+    addMessage('提示', '当前对话还没有可导出的内容；你也可以点击「打开目录」查看历史对话归档。', 'notice-message');
+    return null;
+  }
+  const result = await request('conversation-export', {
+    id,
+    kind: isTask ? 'task' : 'independent',
+    turns,
+    workspace_id: independentSession?.workspaceId || selectedWorkspace?.id || null,
+    workspace_path: selectedWorkspace?.path || null,
+    mode,
+  });
+  if (result?.canceled) return result;
+  const where = result?.file_path ? `\n明文路径：${result.file_path}` : (result?.dir ? `\n归档目录：${result.dir}` : '');
+  const label = mode === 'copy' ? '已复制当前完整对话（Markdown）到剪贴板，可直接粘贴给其他 AI 分析。' : `已导出对话记录到：\n${result?.file_path || ''}`;
+  addMessage('对话导出完成', `${label}${where}`, 'notice-message');
+  return result;
+}
+
+async function openReadableTranscriptsDir() {
+  const res = await request('readable-transcripts-open', {});
+  if (res?.dir) {
+    addMessage('可读对话目录', `已同步 ${res.synced ?? 0} 条记录并打开目录：\n${res.dir}\n最新对话入口：${res.latest_path || '(暂无)'}`, 'notice-message');
+  }
+  return res;
+}
+
+(function registerTranscriptActions() {
+  if (window.BBACommands?.register) {
+    window.BBACommands.register({
+      id: 'local.transcript',
+      slash: 'transcript',
+      title: '复制并导出当前完整对话（供其他 AI 分析）',
+      hint: '生成明文 Markdown + 打开 readable-transcripts 归档路径',
+      run: () => { void exportCurrentConversation('copy').catch(err => addMessage('导出失败', describeError(err), 'notice-message')); },
+    });
+    window.BBACommands.refresh?.();
+  }
+  for (const id of ['export-conversation-btn', 'overview-export-conversation']) {
+    document.getElementById(id)?.addEventListener('click', () => {
+      void exportCurrentConversation(id === 'overview-export-conversation' ? 'save' : 'copy')
+        .catch(err => addMessage('导出失败', describeError(err), 'notice-message'));
+    });
+  }
+  for (const id of ['open-transcripts-btn', 'overview-open-transcripts']) {
+    document.getElementById(id)?.addEventListener('click', () => {
+      void openReadableTranscriptsDir()
+        .catch(err => addMessage('打开目录失败', describeError(err), 'notice-message'));
+    });
+  }
+})();
 
 // ---------- 左侧圆点对话导航 + 悬浮预览卡片 ----------
 (function setupTurnMinimap() {
@@ -3508,4 +4285,215 @@ window.addEventListener('bba-palette-open', () => { void registerHostCommands();
   mo.observe(transcript, { childList: true });
   transcript.addEventListener('scroll', updateActiveDot, { passive: true });
   rebuild();
+})();
+
+// ---------- Docker 探针设置（个人版） ----------
+// The probe address used to live only in a JSON file the user had to find by hand.
+// The kernel reads BBA_PROBE_URL at spawn time, so a saved change needs a restart;
+// the status line says so instead of implying the running session already switched.
+(() => {
+  const urlInput = document.getElementById('probe-url');
+  const tokenInput = document.getElementById('probe-token');
+  const oobInput = document.getElementById('probe-oob-domain');
+  const saveBtn = document.getElementById('probe-save');
+  const testBtn = document.getElementById('probe-test');
+  const statusEl = document.getElementById('probe-status');
+  const resultEl = document.getElementById('probe-test-result');
+  if (!urlInput || !saveBtn) return;
+
+  const setStatus = (text, isError = false) => {
+    if (!statusEl) return;
+    statusEl.textContent = text || '';
+    statusEl.style.color = isError ? 'var(--danger, #d9534f)' : '';
+  };
+
+  async function loadProbeConfig() {
+    try {
+      const res = await window.workbench?.call?.('probe-config-get');
+      if (res?.__workbenchIpcError) throw new Error(res.message || '读取探针配置失败');
+      if (!res) return;
+      urlInput.value = res.probe_url || '';
+      tokenInput.value = res.probe_token || '';
+      oobInput.value = res.shared_oob_domain || '';
+      setStatus(res.exists ? `已从 ${res.path} 读取` : '尚未保存，当前使用默认地址 http://127.0.0.1:8910');
+    } catch (err) {
+      setStatus(`读取失败：${err?.message || err}`, true);
+    }
+  }
+
+  saveBtn.addEventListener('click', async () => {
+    saveBtn.disabled = true;
+    setStatus('正在保存…');
+    try {
+      const res = await window.workbench?.call?.('probe-config-save', {
+        probe_url: urlInput.value.trim(),
+        probe_token: tokenInput.value.trim(),
+        shared_oob_domain: oobInput.value.trim(),
+      });
+      if (res?.__workbenchIpcError) throw new Error(res.message || '保存失败');
+      setStatus(res?.restart_required
+        ? '已保存。重启应用后生效（内核在启动时读取探针地址）。'
+        : '已保存。');
+    } catch (err) {
+      setStatus(`保存失败：${err?.message || err}`, true);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  testBtn?.addEventListener('click', async () => {
+    testBtn.disabled = true;
+    if (resultEl) { resultEl.hidden = false; resultEl.textContent = '正在测试探针连通性…'; }
+    try {
+      const res = await window.workbench?.call?.('probe-test', {
+        probe_url: urlInput.value.trim(),
+        probe_token: tokenInput.value.trim(),
+      });
+      if (res?.__workbenchIpcError) throw new Error(res.message || '测试失败');
+      if (!resultEl) return;
+      if (res?.ok) {
+        const engines = Array.isArray(res.engines) && res.engines.length ? res.engines.join('、') : '未报告';
+        resultEl.textContent = `✓ 探针可达 (${res.latency_ms}ms) · ${res.probe_url} · ${res.service || 'probe'} ${res.version || ''} · 引擎：${engines}`;
+        resultEl.style.color = 'var(--ok, #3c9d5d)';
+      } else {
+        resultEl.textContent = `✕ 探针不可达：${res?.error || '未知错误'}（${res?.probe_url || ''}）`;
+        resultEl.style.color = 'var(--danger, #d9534f)';
+      }
+    } catch (err) {
+      if (resultEl) {
+        resultEl.textContent = `✕ 测试失败：${err?.message || err}`;
+        resultEl.style.color = 'var(--danger, #d9534f)';
+      }
+    } finally {
+      testBtn.disabled = false;
+    }
+  });
+
+  window.addEventListener('bba-settings-section', event => {
+    if (event.detail?.section === 'probe') void loadProbeConfig();
+  });
+})();
+
+// ---------- 自动更新（管理版 / 控制端） ----------
+// The updater runs in the main process; this panel only reflects its state and
+// offers the two actions a person actually needs: check now, and restart to
+// install once a build has been downloaded.
+(() => {
+  const card = document.getElementById('update-card');
+  const stateText = document.getElementById('update-state-text');
+  const progressWrap = document.getElementById('update-progress-wrap');
+  const progressBar = document.getElementById('update-progress-bar');
+  const checkBtn = document.getElementById('update-check-btn');
+  const installBtn = document.getElementById('update-install-btn');
+  if (!card || !stateText) return;
+
+  let pollTimer = null;
+
+  const PHASE_TEXT = {
+    idle: '等待检查更新…',
+    checking: '正在检查更新…',
+    available: '发现新版本，正在下载…',
+    downloading: '正在下载更新…',
+    downloaded: '更新已下载，重启后自动安装。',
+    'up-to-date': '已是最新版本。',
+    error: '检查更新失败。',
+    disabled: '当前版本不支持自动更新。',
+  };
+
+  function render(state) {
+    if (!state) return;
+    // Personal builds have no feed; hide the whole card rather than showing a
+    // permanently disabled control.
+    if (!state.supported && state.phase === 'disabled' && state.error !== 'not_packaged') {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+
+    let text = PHASE_TEXT[state.phase] || '未知状态';
+    if (state.phase === 'available' && state.available_version) {
+      text = `发现新版本 v${state.available_version}，正在下载…`;
+    }
+    if (state.phase === 'downloaded' && state.available_version) {
+      text = `v${state.available_version} 已下载，重启后自动安装。`;
+    }
+    if (state.phase === 'up-to-date' && state.current_version) {
+      text = `已是最新版本（v${state.current_version}）。`;
+    }
+    if (state.phase === 'error' && state.error) {
+      text = `检查更新失败：${state.error}`;
+    }
+    if (state.phase === 'disabled' && state.error === 'not_packaged') {
+      text = '开发模式不检查更新。';
+    }
+    stateText.textContent = text;
+
+    const showProgress = state.phase === 'downloading' || state.phase === 'available';
+    progressWrap.hidden = !showProgress;
+    if (showProgress) {
+      const pct = Number.isFinite(state.progress_percent) ? state.progress_percent : 0;
+      progressBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    }
+
+    installBtn.hidden = state.phase !== 'downloaded';
+    checkBtn.disabled = state.phase === 'checking' || state.phase === 'downloading';
+  }
+
+  async function refresh() {
+    try {
+      const state = await window.workbench?.call?.('update-status');
+      if (state?.__workbenchIpcError) return;
+      render(state);
+    } catch { /* a status read must never surface an error dialog */ }
+  }
+
+  function startPolling() {
+    if (pollTimer) return;
+    // Download progress only exists in the main process, so poll while the
+    // panel is open. 2s is fast enough to look live without busy-looping.
+    pollTimer = setInterval(() => { void refresh(); }, 2000);
+  }
+
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  checkBtn?.addEventListener('click', async () => {
+    checkBtn.disabled = true;
+    stateText.textContent = '正在检查更新…';
+    try {
+      const state = await window.workbench?.call?.('update-check');
+      if (state?.__workbenchIpcError) throw new Error(state.message || '检查失败');
+      render(state);
+    } catch (err) {
+      stateText.textContent = `检查更新失败：${err?.message || err}`;
+    } finally {
+      checkBtn.disabled = false;
+    }
+  });
+
+  installBtn?.addEventListener('click', async () => {
+    installBtn.disabled = true;
+    try {
+      const res = await window.workbench?.call?.('update-install');
+      if (res?.__workbenchIpcError || !res?.ok) {
+        throw new Error(res?.error || res?.message || '安装失败');
+      }
+      stateText.textContent = '正在重启并安装更新…';
+    } catch (err) {
+      stateText.textContent = `安装失败：${err?.message || err}`;
+      installBtn.disabled = false;
+    }
+  });
+
+  window.addEventListener('bba-settings-section', event => {
+    if (event.detail?.section === 'account') {
+      void refresh();
+      startPolling();
+    } else {
+      stopPolling();
+    }
+  });
+
+  void refresh();
 })();

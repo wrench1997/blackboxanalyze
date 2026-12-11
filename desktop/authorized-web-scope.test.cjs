@@ -72,10 +72,18 @@ test('private and loopback destinations require the intended explicit path', asy
   assert.throws(() => buildPassiveWebScope({
     targetUrl: 'https://app.example.com/', authorizationReference: 'SEC-1', dnsPins: ['10.0.0.5'],
   }), /private_address_requires_acknowledgement/);
+  // Loopback is refused without the acknowledgement, and accepted with it -- the same rule as
+  // RFC1918. It used to be an unconditional ban, which made a local target unreachable even
+  // after the operator had explicitly said the host was theirs.
   assert.throws(() => buildPassiveWebScope({
+    targetUrl: 'http://127.0.0.1:18761/', authorizationReference: 'SEC-1', dnsPins: ['127.0.0.1'],
+  }), /private_address_requires_acknowledgement/);
+  const loopbackAcknowledged = buildPassiveWebScope({
     targetUrl: 'http://127.0.0.1:18761/', authorizationReference: 'SEC-1',
     dnsPins: ['127.0.0.1'], allowPrivateNetwork: true,
-  }), /loopback_target_forbidden/);
+  });
+  assert.equal(loopbackAcknowledged.base_origins[0], 'http://127.0.0.1:18761');
+  assert.equal(loopbackAcknowledged.allow_private_network, true);
   await assert.rejects(() => createPassiveWebScope({
     targetUrl: 'https://app.example.com/', authorizationReference: 'SEC-1',
     resolveHost: async () => [{ address: '10.0.0.5', family: 4 }],
@@ -147,12 +155,17 @@ test('IPv6 textual aliases cannot hide loopback from passive scope pin checks', 
       authorizationReference: 'SEC-IPV6-LOOPBACK',
       dnsPins: [address],
     }), /private_address_requires_acknowledgement/);
-    assert.throws(() => buildPassiveWebScope({
+    // Acknowledged, the pin is accepted: the alias is still recognised as loopback (asserted
+    // above), it is just no longer an unconditional refusal. The point of this test is that the
+    // alias cannot *hide* from the check, and that is what the two assertions above and below
+    // establish.
+    const acknowledged = buildPassiveWebScope({
       targetUrl: 'http://app.example.com/',
       authorizationReference: 'SEC-IPV6-LOOPBACK',
       dnsPins: [address],
       allowPrivateNetwork: true,
-    }), /loopback_pin_forbidden/);
+    });
+    assert.deepEqual(acknowledged.dns_pins[acknowledged.base_origins[0]], [address]);
   }
 
   const persistedScope = buildPassiveWebScope({

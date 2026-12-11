@@ -7,6 +7,12 @@ const SANITIZATION_VOCABULARY = new Set(['not_evaluated', 'observed_matching_sin
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { requestShapeSummary } = require('./http-shape-presentation.js');
+const {
+  buildRongjiReportHtml,
+  computeHostRiskScore,
+  hostSecurityGrade,
+  networkSecurityGrade,
+} = require('./rongji-report-template.cjs');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -2205,44 +2211,129 @@ function markdownReportHtml(markdownText) {
   return html.join('\n');
 }
 
+function buildTaskRongjiModel(task, report, generatedAt = new Date()) {
+  const origin = targetOrigin(task);
+  const verdict = record(report.verdict) || {};
+  const result = conclusion(task, report);
+  const assessment = record(report.structured_effect_assessment);
+  const hostLabel = origin || '本地源码工作区';
+  const isConfirmed = result.status === 'confirmed_positive';
+  const vulnDetails = [];
+  if (assessment && typeof assessment.title === 'string' && assessment.title.trim()) {
+    const sevStatus = String(assessment.severity?.status || '').toLowerCase();
+    const severityKey = sevStatus === 'critical' ? 'critical'
+      : sevStatus === 'high' ? 'high'
+        : sevStatus === 'medium' ? 'medium'
+          : sevStatus === 'low' ? 'low'
+            : (isConfirmed ? 'high' : 'info');
+    const sevLabel = severityKey === 'critical' ? '超危'
+      : severityKey === 'high' ? '高危'
+        : severityKey === 'medium' ? '中危'
+          : severityKey === 'low' ? '低危' : '信息';
+    const descParts = [];
+    if (assessment.impact?.summary) descParts.push(`影响评估：${String(assessment.impact.summary)}`);
+    if (assessment.root_cause?.summary) descParts.push(`根因分析：${String(assessment.root_cause.summary)}`);
+    if (assessment.remediation?.summary) descParts.push(`修复建议：${String(assessment.remediation.summary)}`);
+    vulnDetails.push({
+      id: `BBA-${String(task.id || '').slice(0, 8).toUpperCase()}`,
+      severity: sevLabel,
+      severityKey,
+      category: '应用与逻辑安全检测',
+      name: String(assessment.title),
+      cve: verdict.effect_type || '',
+      count: 1,
+      hosts: [hostLabel],
+      descriptionLines: descParts.length ? descParts : [result.text],
+    });
+  } else if (isConfirmed) {
+    vulnDetails.push({
+      id: `BBA-${String(task.id || '').slice(0, 8).toUpperCase()}`,
+      severity: '高危',
+      severityKey: 'high',
+      category: '独立验证确认项',
+      name: verdict.effect_type || '已确认安全效应',
+      cve: '',
+      count: 1,
+      hosts: [hostLabel],
+      descriptionLines: [result.text],
+    });
+  }
+
+  const hostCounts = {
+    critical: vulnDetails.filter(v => v.severityKey === 'critical').length,
+    high: vulnDetails.filter(v => v.severityKey === 'high').length,
+    medium: vulnDetails.filter(v => v.severityKey === 'medium').length,
+    low: vulnDetails.filter(v => v.severityKey === 'low').length,
+    info: vulnDetails.filter(v => v.severityKey === 'info').length,
+  };
+  const score = computeHostRiskScore(hostCounts, 1);
+  const grade = hostSecurityGrade(score);
+  const hosts = [{
+    ip: hostLabel,
+    hostname: task.lane_mode === 'source_only' ? '源码仓库' : '',
+    os: task.lane_mode === 'source_only' ? '静态源码工程' : 'Web 应用服务',
+    assetValue: 1,
+    ...hostCounts,
+    score,
+    grade,
+  }];
+  const overallGrade = networkSecurityGrade(hosts);
+  const dt = generatedAt instanceof Date && Number.isFinite(generatedAt.getTime())
+    ? generatedAt : new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const dateStr = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+  const timeStr = `${dateStr} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+
+  const catMap = new Map();
+  for (const v of vulnDetails) {
+    if (!catMap.has(v.category)) {
+      catMap.set(v.category, { name: v.category, total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 });
+    }
+    const row = catMap.get(v.category);
+    row.total += 1;
+    row[v.severityKey] += 1;
+  }
+
+  return {
+    reportTitle: '榕基漏洞扫描系统(系统扫描)报表',
+    operator: '安全工程师',
+    reportDate: dateStr,
+    scanInfo: {
+      taskName: `BBA-${String(task.id || '').slice(0, 8)} (${task.lane_mode || 'audit'})`,
+      dangerLevel: overallGrade,
+      target: origin === null ? '仅源码任务（无网站目标）' : origin,
+      startTime: timeStr,
+      endTime: timeStr,
+    },
+    networkStatus: {
+      totalHosts: 1,
+      onlineHosts: 1,
+      dangerHosts: grade === '危险' ? 1 : 0,
+      warnHosts: grade === '比较危险' ? 1 : 0,
+      fairHosts: grade === '比较安全' ? 1 : 0,
+      safeHosts: grade === '安全' ? 1 : 0,
+      grade: overallGrade,
+    },
+    hosts,
+    osDistribution: [{ name: hosts[0].os, count: 1, percent: '100.00%' }],
+    weakPasswords: { system: [], application: [] },
+    riskSummary: { total: vulnDetails.length, ...hostCounts },
+    vulnCategories: [...catMap.values()],
+    vulnDetails,
+    offlineHosts: [],
+    blacklistHosts: [],
+    extraSections: [],
+  };
+}
+
 function buildTaskReportHtml(task, report, generatedAt = new Date()) {
   const body = markdownReportHtml(buildTaskReportMarkdown(task, report, generatedAt))
-    .split('\n').map(line => '    ' + line).join('\n');
-  return [
-    '<!doctype html>',
-    '<html lang="zh-CN">',
-    '<head>',
-    '  <meta charset="utf-8">',
-    '  <meta name="viewport" content="width=device-width, initial-scale=1">',
-    '  <meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src \'none\'; base-uri \'none\'; form-action \'none\';">',
-    '  <meta name="color-scheme" content="light">',
-    '  <title>BlackboxAnalyze 任务证据报告</title>',
-    '  <style>',
-    '    :root { color-scheme: light; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; color: #1c2630; background: #f3f6f5; }',
-    '    body { margin: 0; padding: 32px 20px 56px; line-height: 1.65; }',
-    '    main { max-width: 960px; margin: 0 auto; padding: 44px 56px; background: #fff; border: 1px solid #dce5e1; border-top: 5px solid #76ad3d; border-radius: 12px; box-shadow: 0 16px 48px #17261d12; }',
-    '    h1, h2, h3 { color: #18242b; line-height: 1.3; }',
-    '    h1 { margin: 0 0 24px; font-size: 30px; letter-spacing: -.02em; }',
-    '    h2 { margin: 34px 0 12px; padding-top: 18px; border-top: 1px solid #e7eeeb; font-size: 20px; }',
-    '    h3 { margin: 22px 0 8px; font-size: 16px; }',
-    '    p { margin: 9px 0; }',
-    '    ul { margin: 8px 0 16px; padding-left: 24px; }',
-    '    li { margin: 5px 0; padding-left: 3px; }',
-    '    li.nested { margin-left: 20px; list-style-type: circle; color: #46565e; }',
-    '    code { padding: 2px 5px; border-radius: 4px; background: #f0f4f2; color: #25593e; font-family: Consolas, "Cascadia Code", monospace; font-size: .92em; overflow-wrap: anywhere; }',
-    '    strong { color: #1e643e; }',
-    '    @media (max-width: 680px) { body { padding: 12px 8px 28px; } main { padding: 28px 20px; } h1 { font-size: 24px; } }',
-    '    @media print { :root { background: #fff; } body { padding: 0; } main { max-width: none; padding: 0; border: 0; border-radius: 0; box-shadow: none; } h2 { break-after: avoid; } li, p { break-inside: avoid; } }',
-    '  </style>',
-    '</head>',
-    '<body>',
-    '  <main aria-label="BlackboxAnalyze 任务证据报告">',
-    body,
-    '  </main>',
-    '</body>',
-    '</html>',
-    ''
-  ].join('\n');
+    .split('\n').map(line => '      ' + line).join('\n');
+  const model = buildTaskRongjiModel(task, report, generatedAt);
+  return buildRongjiReportHtml(model, {
+    extraTocHtml: '<li class="toc-l1"><span class="toc-dots">................</span><a href="#sec-7">7 BlackboxAnalyze 任务证据报告</a></li>',
+    extraBodyHtml: `<section class="evidence-appendix" id="sec-7" aria-label="BlackboxAnalyze 任务证据报告">\n${body}\n    </section>`,
+  });
 }
 
 async function loadStableTaskSnapshot(taskClient, taskId) {

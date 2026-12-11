@@ -45,3 +45,37 @@ research/website_hybrid_*/
 research/pg417_aar_dataset_v1.json
 research/pg360_slotwise_dataset_v1.json
 research/pg361_syntax_slotwise_dataset_v1.json
+
+# Offline pentest toolkit: 490 MB of third-party binaries, fetched by
+# tools/pentest-toolkit/fetch-toolkit.ps1. The scripts and the manifest schema stay tracked;
+# the downloads and the extracted tree do not.
+tools/pentest-toolkit/cache/
+tools/pentest-toolkit/stage/
+tools/pentest-toolkit/fetch.log
+tools/pentest-toolkit/run-fetch.log*
+tools/pentest-toolkit/wordlist-fetch.log
+tools/pentest-toolkit/run-wordlist.log*
+tools/pentest-toolkit/cache-*.tar.gz
+tools/pentest-toolkit/extract-*/
+tools/pentest-toolkit/probe-targets.log*
+
+# External Docker probe binary archive cache (unbundled from Electron)
+probe-stack/vendor/*.zip
+probe-stack/vendor/*.tar.gz
+
+# Packaged release installers (electron-builder output; ship via GitHub Releases)
+release/
+
+# Next.js build output for the RLHF web frontends
+web/rlhf-next/.next/
+web/rlhf-next/out/
+web/rlhf-next/node_modules/
+
+# Local vuln-intel database (658 MB, rebuilt by pentest/intel/build-intel-db.cjs)
+pentest/intel/*.sqlite
+pentest/intel/*.sqlite-journal
+pentest/intel/*.sqlite-wal
+pentest/intel/*.sqlite-shm
+
+# Local caches that must never be tracked
+.bba-cpg-cache.json

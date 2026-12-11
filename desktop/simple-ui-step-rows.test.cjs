@@ -81,3 +81,10 @@ test('a reloaded conversation still reads the command back out', () => {
   assert.ok(!/querySelector\('\.step-shell'\)/.test(chat),
     'nothing may still read .step-shell');
 });
+
+test('the tool step list stays bounded with its own vertical scrollbar', () => {
+  const stepListRules = rulesFor('turn-steps');
+  const scrollable = stepListRules.find((rule) => /overflow-y\s*:\s*auto/.test(rule));
+  assert.ok(scrollable, '.turn-steps must enable overflow-y: auto');
+  assert.match(scrollable, /max-height\s*:/, '.turn-steps must cap max-height so long tool runs scroll');
+});

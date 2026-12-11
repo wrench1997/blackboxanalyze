@@ -28,9 +28,9 @@
   // Tauri commands the UI calls, mapped to Electron actions. A command with no
   // mapping is reported as unsupported instead of silently returning nothing.
   const DIRECT = {
-    credential_status: null,   // handled below: Electron stores no per-URL secret
-    credential_save: null,
-    credential_delete: null,
+    credential_status: 'credential-status',
+    credential_save: 'credential-save',
+    credential_delete: 'credential-delete',
     browser_open: 'navigate',
     browser_eval: null,
   };
@@ -72,10 +72,10 @@
         'task-create-authorized-website', 'task-create-source', 'task-bind', 'task-delete', 'task-repin',
         'task-target-graph', 'task-events-retry', 'task-service-recover',
         'task-current', 'drive-page-probe', 'drive-xss-probe', 'capture-page-source', 'dsh-call', 'read-local-file', 'read-pdf-base64', 'open-file-location', 'pick-context-files', 'pick-context-folder', 'read-clipboard-image', 'capture-browser-context', 'vision-analyze', 'bridge-info',
-        'workspaces-list', 'workspace-create', 'workspace-bind-target', 'workspace-attach-task',
+        'workspaces-list', 'workspace-create', 'workspace-update', 'workspace-delete', 'workspace-bind-target', 'workspace-attach-task',
         'task-chat-history-load', 'task-chat-history-save', 'task-chat-history-clear',
         'conversations-list', 'conversation-load', 'conversation-create', 'conversation-save',
-        'conversation-delete',
+        'conversation-delete', 'conversation-export', 'readable-transcripts-sync', 'readable-transcripts-open',
         'conversation-reset-context',
         'model-connection', 'log-ring', 'window-minimize', 'window-maximize', 'window-close',
         'isolation-status', 'isolation-open', 'isolation-act', 'isolation-close', 'nav-debug',
@@ -84,7 +84,7 @@
         // The pentest panel's single entry point. Without it the shim prefixes the name to
         // `dsh-pentest-request`, which the main process does not know, and every call comes
         // back `Unsupported action` -- the panel then looks broken rather than refused.
-        'pentest-request', 'logic-request',
+        'pentest-request', 'logic-request', 'pen-test-request',
         // `dsh-state` reports whether the kernel child is alive. Without it in this list the
         // shim rewrites the name to `dsh-dsh-state`, which the main process does not know, and
         // the answer comes back `Unsupported action` -- so a liveness check reads as a broken
@@ -110,6 +110,8 @@
         're-plugins-list', 're-plugin-save', 're-plugin-toggle', 're-plugin-delete', 're-plugin-detect',
         'custom-prompt-get', 'custom-prompt-save',
         'ssh-hosts-list', 'ssh-host-save', 'ssh-host-delete', 'ssh-env-select', 'ssh-test', 'ssh-exec', 'ssh-open-terminal',
+        'auth-status', 'auth-login', 'auth-logout', 'auth-server-config', 'auth-server-ping', 'auth-change-password',
+        'admin-login-prefs-load', 'admin-login-prefs-save',
       ]);
       const action = passthrough.has(method)
         ? method
@@ -117,13 +119,9 @@
       return call(action, snakeCaseKeys(params.params ?? {}));
     }
 
-    if (command === 'credential_status' || command === 'credential_save' || command === 'credential_delete') {
-      // Electron keeps the model key in its own store keyed by base URL; the UI's
-      // separate credential panel has no equivalent, so report the honest state
-      // rather than pretending a secret is saved.
-      if (command === 'credential_status') return { saved: false, supported: false };
-      throw new Error('credential_panel_unsupported');
-    }
+    if (command === 'credential_status') return call('credential-status', snakeCaseKeys(params));
+    if (command === 'credential_save') return call('credential-save', snakeCaseKeys(params));
+    if (command === 'credential_delete') return call('credential-delete', snakeCaseKeys(params));
 
     if (command in DIRECT && DIRECT[command]) return call(DIRECT[command], params);
 

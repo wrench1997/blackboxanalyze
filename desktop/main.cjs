@@ -37,24 +37,71 @@ process.on('uncaughtException', (error) => {
 process.on('unhandledRejection', (reason) => {
   appendLogLine(`${new Date().toISOString()} FATAL unhandled rejection: ${String(reason && reason.stack || reason).slice(0, 800)}`);
 });
-const { targetURL, httpTargetURL, targetURLForScope, inScope, sameSiteSubresource } = require('./policy.cjs');
+const {
+  targetURL,
+  httpTargetURL,
+  targetURLForScope,
+  inScope,
+  sameSiteSubresource,
+  ALLOW_EXTERNAL_TARGETS,
+  isLoginProviderURL,
+  shouldAllowBrowserRequest,
+  shouldAllowPopupURL,
+  sanitizeBrowserUserAgent,
+} = require('./policy.cjs');
 const { authorizedScopeMatches, createPassiveWebScope, validatePassiveWebScope } = require('./authorized-web-scope.cjs');
 const { TaskClient } = require('./task-client.cjs');
 const { cancelTaskOnce } = require('./task-control.cjs');
 const { TaskBrowserSessionStore, taskPartition, freshEvaluatorPartition } = require('./task-browser-session.cjs');
 const { TaskChatHistoryStore } = require('./task-chat-history.cjs');
 const { ConversationStore } = require('./conversation-store.cjs');
+const {
+  defaultReadableRoot,
+  formatConversationMarkdown,
+  rebuildReadableIndex,
+  removeReadableRecord,
+  syncAllReadableTranscripts,
+  syncSingleReadableTranscript,
+} = require('./readable-transcripts.cjs');
 const { BrowserSourceCapture } = require('./source-capture.cjs');
 const { selectRepositorySnapshot } = require('./repository-selection.cjs');
 const { selectDependencySnapshot } = require('./dependency-selection.cjs');
 const { browserDialogGateReason, isTaskBoundAutomatedBrowserDialog } = require('./task-browser-dialog-gate.cjs');
 const { BrowserInterception } = require('./browser-interception.cjs');
-const { attachTaskLocalProxySession } = require('./task-local-proxy-session.cjs');
-const { generateLoopbackFixtureServerChain, generateLoopbackMitmCertificate } = require('./loopback-mitm-cert.cjs');
+function getCdpFill() { return require('./browser-fill-cdp.cjs'); }
+function getTaskLocalProxySession() { return require('./task-local-proxy-session.cjs'); }
+function getLoopbackMitmCert() { return require('./loopback-mitm-cert.cjs'); }
 const { executeVisibleBrowserCommand, validateVisibleBrowserCommand } = require('./visible-browser-executor.cjs');
 const { loadVisibleTargetPage, loadVisibleSafeLink } = require('./visible-page-navigation.cjs');
 const { SafeNavigationRegistry } = require('./safe-navigation.cjs');
 const { appendAgentPageContext, currentAgentPageNavigationContext } = require('./agent-page-context.cjs');
+const editionConfig = require('./edition-config.cjs');
+const managedPolicy = require('./managed-policy.cjs');
+const managedAuthClient = require('./managed-auth-client.cjs');
+const { createManagedControlServer } = require('./managed-control-server.cjs');
+const autoUpdate = require('./auto-update.cjs');
+
+const appEdition = editionConfig.resolveEdition({
+  argv: process.argv,
+  env: process.env,
+  rootDir: __dirname,
+  isPackaged: app.isPackaged,
+});
+let managedSession = null;
+let managedLogoutReason = '';
+let managedHeartbeatTimer = null;
+let managedHeartbeatFailures = 0;
+let managedHeartbeatIntervalSec = 60;
+let managedSseAbortController = null;
+let managedSseReconnectTimer = null;
+let managedAuditQueue = [];
+let managedAuditFlushTimer = null;
+// Auto-update is created lazily once the app is ready; null means "not started".
+let updater = null;
+let managedWorkbenchAttached = false;
+let managedTeamIntel = { suppressions: [], knowledge: [], probe_node: null };
+let adminControlServer = null;
+let adminServerStartupIssue = null;
 
 // Prepended to every turn. The DSH base profile ships a coding-agent persona, so
 // without this the assistant answers a plain question with internal field names
@@ -87,12 +134,13 @@ const { validPlan: validAgentPlan } = require('./agent-turn-runner.js');
 const { NETWORK_ISOLATION, statusForOrigin: browserIsolationStatus } = require('./network-isolation-presentation.js');
 const { publicNetworkRecord, redactURL, requestShapeForTaskObservation,
   responseShapeForTaskObservation, sanitizeHeaders, transportErrorClass } = require('./http-observation.cjs');
-const { ManualHttpReplay } = require('./manual-http-replay.cjs');
+function getManualHttpReplayModule() { return require('./manual-http-replay.cjs'); }
 const { classifyReplayAgentResponse } = require('./replay-response-contract.cjs');
-const { executeTaskBoundBrowserHttpCommand } = require('./task-browser-http.cjs');
-const { buildTaskReportMarkdown, saveTaskReport } = require('./task-report-export.cjs');
-const { BrowserMcpServer } = require('./browser-mcp.cjs');
-const { startBrowserMcpBridge } = require('./browser-mcp-bridge.cjs');
+function getTaskBrowserHttp() { return require('./task-browser-http.cjs'); }
+function getTaskReportExport() { return require('./task-report-export.cjs'); }
+function getRongjiReport() { return require('./rongji-report-template.cjs'); }
+function getBrowserMcp() { return require('./browser-mcp.cjs'); }
+function getBrowserMcpBridge() { return require('./browser-mcp-bridge.cjs'); }
 const { toIpcDto, ipcErrorDto } = require('./ipc-dto.cjs');
 const { CORRELATION_HEADER, createBrowserTraceCorrelation,
   isDisposableLoopbackOrigin, loadDisposableBrowserCorrelationPrivateKey } = require('./runtime-trace-correlation.cjs');
@@ -114,6 +162,28 @@ const REPO_ROOT = process.env.BBA_REPO_ROOT
 function requireExternalBridge(dirName, fileName) {
   return require(path.join(REPO_ROOT, dirName, fileName));
 }
+function loadPipeBridge(dirName, fileName, errPrefix) {
+  const bridge = requireExternalBridge(dirName, fileName);
+  if (auditPipe && typeof bridge.setTransport === 'function') {
+    bridge.setTransport(async (route, body, timeoutMs) => {
+      let res;
+      try {
+        res = await auditPipe.request('POST', route, body === undefined ? {} : body, timeoutMs);
+      } catch (error) {
+        const msg = String(error && error.message || error);
+        const timedOut = error?.code === 'task_api_timeout' || /timeout/i.test(msg);
+        throw new Error(timedOut ? `${errPrefix}_timeout: ${msg}` : `${errPrefix}_offline: ${msg}`);
+      }
+      if (res.status < 200 || res.status >= 300) {
+        const parsed = res.body;
+        const detail = (parsed && (parsed.detail || parsed.error)) || JSON.stringify(parsed || {}).slice(0, 200);
+        throw new Error(`${errPrefix}_${res.status}: ${String(detail).slice(0, 300)}`);
+      }
+      return res.body;
+    });
+  }
+  return bridge;
+}
 // Which interpreter runs the task service. A bare `python` on PATH is often a different
 // environment than the one this repo's dependencies were installed into -- measured: the
 // system Python 3.12 has no `httpx`, so the child died with `ModuleNotFoundError` and the
@@ -126,12 +196,17 @@ function resolveTaskPython() {
     roots.push(path.resolve(process.resourcesPath, '..', '..', '..', '..'));
   }
   const candidates = [];
+  if (app.isPackaged && process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'pentest-toolkit', 'python', 'python.exe'));
+  }
   for (const root of roots) {
     candidates.push(
       path.join(root, 'research', 'desktop_interactive_workbench_v1',
         'python-runtime-20261028-r1', 'Scripts', 'python.exe'),
       path.join(root, '.venv', 'Scripts', 'python.exe'),
       path.join(root, 'venv', 'Scripts', 'python.exe'),
+      path.join(root, 'tools', 'pentest-toolkit', 'stage', 'python', 'python.exe'),
+      'D:\\Anaconda3\\python.exe',
     );
   }
   for (const candidate of candidates) {
@@ -244,6 +319,8 @@ function callCommandService(route, body, timeoutMs = 20000) {
 }
 let dshBindingContract = 'unavailable';
 let dshStarting = false;
+let dshStartPromise = null;
+let dshLastError = '';
 let contextResetting = false;
 let workspaceStartInProgress = false;
 let taskBindingsInProgress = 0;
@@ -253,7 +330,14 @@ let dshClosing = null;
 // The loopback control channel the kernel uses to ask this window to drive the page. Null
 // until a kernel starts; stopped when the kernel goes away.
 let kernelBridge = null;
-const manualHttpReplay = new ManualHttpReplay();
+let manualHttpReplayInstance = null;
+function getManualHttpReplay() {
+  if (!manualHttpReplayInstance) {
+    const { ManualHttpReplay } = getManualHttpReplayModule();
+    manualHttpReplayInstance = new ManualHttpReplay();
+  }
+  return manualHttpReplayInstance;
+}
 const screenshotDisabled = process.env.BBA_SMOKE_NO_SCREENSHOTS === '1';
 const smoke = process.argv.includes('--smoke');
 const mcpBrowser = process.argv.includes('--mcp-browser');
@@ -343,6 +427,15 @@ if (process.env.BBA_DESKTOP_E2E === '1' && (smoke || mcpBrowser || smokeRestore 
   const resolved = path.resolve(testUserDataDir);
   fsSync.mkdirSync(resolved, { recursive: true });
   app.setPath('userData', resolved);
+} else if (process.argv.includes('--export-conversations') || process.env.BBA_USER_DATA_DIR) {
+  const argDir = process.argv.find(a => a.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length)
+    || process.env.BBA_USER_DATA_DIR || '';
+  if (argDir) {
+    const fsSync = require('node:fs');
+    const resolved = path.resolve(argDir);
+    fsSync.mkdirSync(resolved, { recursive: true });
+    app.setPath('userData', resolved);
+  }
 }
 let win, view, targetSession, targetProxy, browserSessionStore, taskChatHistoryStore, conversationStore, browserTaskId=null, targetProxyConfigured=false,
   targetProxyTlsTrustConfigured=false,browserVisible=false,lastBrowserBoundsRequest=null;
@@ -370,6 +463,13 @@ let browserMcpClosing=false;
 let disposableBrowserCorrelationKeyAttempted=false,disposableBrowserCorrelationPrivateKey=null;
 let disposableBrowserCorrelationHeadersIssued=0;
 const seenBrowserCommands=new Set();
+const taskPopupWindows=new Set();
+function closeTaskPopupWindows(){
+  for(const popup of [...taskPopupWindows]){
+    try{if(!popup.isDestroyed())popup.close();}catch{}
+  }
+  taskPopupWindows.clear();
+}
 const safeNavigationRegistry=new SafeNavigationRegistry();
 const PNG_SIGNATURE=Buffer.from([137,80,78,71,13,10,26,10]);
 const lastTaskStatePath=()=>path.join(app.getPath('userData'),'last-audit-task.json');
@@ -392,6 +492,10 @@ async function writeBoundTask(taskId){
 // only for the legacy e2e fixtures that still load their own page.
 const simpleUIPage = process.env.BBA_SIMPLE_UI === '0' ? 'index.html' : 'simple-ui/index.html';
 const uiURL = pathToFileURL(path.join(__dirname, simpleUIPage)).href;
+const loginPage = 'simple-ui/login.html';
+const loginURL = pathToFileURL(path.join(__dirname, loginPage)).href;
+const adminPage = 'simple-ui/admin.html';
+const adminURL = pathToFileURL(path.join(__dirname, adminPage)).href;
 function capturedPng(image) {
   if(!image||typeof image.toPNG!=='function')return null;
   const bytes=image.toPNG();
@@ -440,7 +544,13 @@ function sameUiUrl(a, b) {
   }
   return false;
 }
-function validSender(event) { return event.sender === win.webContents && sameUiUrl(event.senderFrame?.url, uiURL); }
+function validSender(event) {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
+  const senderUrl = event.senderFrame?.url;
+  if (appEdition === 'admin') return sameUiUrl(senderUrl, adminURL);
+  if (appEdition === 'managed' && (!managedSession || managedSession.passwordChangeRequired)) return sameUiUrl(senderUrl, loginURL);
+  return sameUiUrl(senderUrl, uiURL);
+}
 function mcpInternalEvent() { return { sender: win.webContents, senderFrame: { url: uiURL } }; }
 function mcpPublicUrl(value) {
   try {
@@ -1154,7 +1264,7 @@ async function executeTaskBrowserHttpAction(taskId,row) {
     activeTask?.id===taskId&&!paused&&['discovering','analyzing','validating'].includes(activeTask.status));
   event('running','正在通过当前任务 Chromium 会话发送有界同源请求…');
   try {
-    const response=await executeTaskBoundBrowserHttpCommand({command,taskId,targetOrigin,
+    const response=await getTaskBrowserHttp().executeTaskBoundBrowserHttpCommand({command,taskId,targetOrigin,
       preflightSha256:command.preflight_sha256,contents:view.webContents,session,
       isVisible,isActive,timeoutMs:12000});
     const result={command_id:command.command_id,command_token:command.command_token,status:'completed',
@@ -1384,9 +1494,9 @@ function currentAgentPageContext(taskId) {
     taskStatus:activeTask.status,paused,stopped:paused});
 }
 async function switchBrowserSession(taskId,{browserContextRef=null,targetOrigin=null,scopeContract=null}={}) {
-  if(manualHttpReplay.isBusy(activeTask?.id)||manualHttpReplay.isBusy(taskId))
+  if(getManualHttpReplay().isBusy(activeTask?.id)||getManualHttpReplay().isBusy(taskId))
     throw new Error('HTTP 重放尚未结束；等待当前响应后再切换 Chromium 会话');
-  manualHttpReplay.clearBaselines();
+  getManualHttpReplay().clearBaselines();
   if(browserContextRef!==null){
     if(usedFreshBrowserContextRefs.has(browserContextRef)||usedFreshBrowserContextRefs.size>=10000)
       throw new Error('fresh_browser_context_ref_reused_or_budget_exhausted');
@@ -1415,6 +1525,7 @@ async function switchBrowserSession(taskId,{browserContextRef=null,targetOrigin=
     }
   }
   if(previous){
+    closeTaskPopupWindows();
     view=null;sourceCapture=null;browserInterception=null;
     emit('browser-view-remove',{generation:targetAttachGeneration});
     try{if(!previous.webContents.isDestroyed())previous.webContents.close();}catch{}
@@ -1796,41 +1907,6 @@ function createBrowserViewFacade(contents) {
     getVisible:()=>browserVisible,
   };
 }
-// Identity providers a login flow has to reach.
-//
-// A site's "log in with WeChat / QQ / Weibo" button opens the provider's own domain:
-// `open.weixin.qq.com`, `graph.qq.com`, `api.weibo.com`. Those are not the task's site, so
-// the strict origin check refused them and the button did nothing -- the popup was
-// admitted, then its navigation was cancelled one step later.
-//
-// This list is deliberately short and fixed: it names the providers a Chinese site
-// actually uses, and nothing else. It is not a general "allow any third party" escape --
-// an unknown domain is still refused, and the task's own site is still the only origin
-// whose pages are recorded as evidence.
-const LOGIN_PROVIDER_HOSTS = new Set([
-  'open.weixin.qq.com', 'login.weixin.qq.com', 'wx.qq.com',
-  // The QR page polls these over https on odd ports to learn when the scan lands.
-  // Refusing them left the QR code on screen with no way to complete: the login
-  // succeeded on the phone and the page never noticed.
-  'localhost.weixin.qq.com', 'support.weixin.qq.com', 'long.weixin.qq.com',
-  'res.wx.qq.com', 'res.qq.com',
-  'graph.qq.com', 'xui.ptlogin2.qq.com', 'ptlogin2.qq.com', 'ssl.ptlogin2.qq.com',
-  'api.weibo.com', 'passport.weibo.com', 'login.sina.com.cn',
-  'accounts.google.com', 'github.com', 'login.microsoftonline.com',
-  'appleid.apple.com',
-]);
-
-/** Is this URL part of a login handshake rather than the site under investigation? */
-function isLoginProviderURL(value) {
-  try {
-    const host = new URL(value).hostname.toLowerCase();
-    for (const allowed of LOGIN_PROVIDER_HOSTS) {
-      if (host === allowed || host.endsWith('.' + allowed)) return true;
-    }
-    return false;
-  } catch { return false; }
-}
-
 function configureTargetContents(contents,generation) {
   const isCurrent=()=>view?.webContents===contents&&targetAttachGeneration===generation;
   safeNavigationRegistry.clear();
@@ -1847,84 +1923,91 @@ function configureTargetContents(contents,generation) {
   });
   browserInterception=new BrowserInterception(contents,{ready:sourceCapture.ready,emit,isPaused:()=>paused});
   browserInterception.on('interception-request',queueBrowserInterception);
-  // A popup is admitted when it stays on the task's site; anything else is denied.
-  //
-  // Denying every popup broke login outright: zhihu's QQ / WeChat buttons open a popup,
-  // and with the popup denied the button did nothing and the operator had no way in.
-  // Admitting every popup would be worse -- a page could open an arbitrary window with
-  // this session attached. So the rule is the same one the proxy uses for subresources:
-  // same site, and the child is created with this view's partition so it shares the
-  // task's cookies and nothing else's.
-  // A popup is not opened as a window. It is loaded in this same view.
-  //
-  // Two reasons. A separate window is a second surface the operator has to find and
-  // close, and the one that was being created rendered blank -- a child BrowserWindow
-  // with its own webPreferences does not inherit this webview's partition, so the login
-  // page it loaded had no session and nothing to show. Navigating in place keeps the
-  // task's partition, keeps one window, and the login form lands exactly where the
-  // operator is already looking.
-  //
-  // The URL is still checked: only the task's own site may take over the view. Anything
-  // else is dropped, because a page must not be able to navigate the task browser to an
-  // arbitrary origin.
-  // Override `window.open` inside the page so a login popup becomes an in-place
-  // navigation. The main-process handler is not enough: measured, `window.open` returned
-  // null and neither `loadURL` nor `executeJavaScript` from inside the handler moved the
-  // page -- Chromium had already cancelled the open request by then.
-  //
-  // Doing it in the page is deterministic: the call is rewritten before the site's own
-  // handler runs, so the navigation goes through the normal path and `will-navigate`
-  // still vets the destination.
-  const installPopupShim = () => {
-    const script = `(function(){
-      if (window.__bbaPopupShim) return;
-      window.__bbaPopupShim = true;
-      const realOpen = window.open;
-      window.open = function(url, name, features){
-        try {
-          if (url) { window.location.href = String(url); return window; }
-        } catch (e) { /* fall through to the real one */ }
-        return realOpen ? realOpen.call(window, url, name, features) : null;
+
+  const popupAllowed = url => shouldAllowPopupURL({
+    url,
+    scope,
+    paused,
+    proxyMode: targetProxyConfigured,
+    hasActiveCommand: Boolean(activeBrowserExecution),
+    allowExternalTargets: ALLOW_EXTERNAL_TARGETS,
+  });
+
+  const attachChildPopupGuards = popupContents => {
+    popupContents.setWindowOpenHandler(({ url }) => {
+      if (!popupAllowed(url)) {
+        log('已阻止站外弹窗：' + String(url).slice(0, 120));
+        return { action: 'deny' };
+      }
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          parent: win && !win.isDestroyed() ? win : undefined,
+          width: 560,
+          height: 680,
+          autoHideMenuBar: true,
+          backgroundColor: '#ffffff',
+          webPreferences: {
+            nodeIntegration: false,
+            nodeIntegrationInSubFrames: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+            webviewTag: false,
+            allowRunningInsecureContent: false,
+          },
+        },
       };
-    })();`;
-    try { contents.executeJavaScript(script, true).catch(()=>{}); } catch {}
+    });
+    popupContents.on('did-create-window', nestedWindow => {
+      taskPopupWindows.add(nestedWindow);
+      nestedWindow.once('closed', () => taskPopupWindows.delete(nestedWindow));
+      try { nestedWindow.setMenuBarVisibility?.(false); } catch {}
+      attachChildPopupGuards(nestedWindow.webContents);
+    });
+    popupContents.on('will-navigate', (event, url) => {
+      if (paused || activeBrowserExecution || !/^https?:\/\//i.test(String(url || ''))) {
+        event.preventDefault();
+      }
+    });
+    popupContents.on('will-redirect', (event, url) => {
+      if (paused || activeBrowserExecution || !/^https?:\/\//i.test(String(url || ''))) {
+        event.preventDefault();
+      }
+    });
   };
-  contents.on('dom-ready', installPopupShim);
-  contents.on('did-navigate', installPopupShim);
-  contents.on('did-navigate-in-page', installPopupShim);
 
   contents.setWindowOpenHandler(({url})=>{
     console.error('[popup] webview handler url=' + String(url).slice(0,120));
-    let allowed=false;
-    try{
-      const target=new URL(url);
-      const base=new URL(scope||activeTask?.target_origin||'');
-      const tail=value=>value.split('.').slice(-2).join('.');
-      allowed=(target.protocol==='https:'||target.protocol==='http:')&&
-        tail(target.hostname.replace(/^www\./,''))===tail(base.hostname.replace(/^www\./,''));
-    }catch{allowed=false;}
-    // A login provider is admitted even though it is not the task's site.
-    if(!allowed&&isLoginProviderURL(url))allowed=true;
-    if(!allowed){log('已阻止站外弹窗：'+String(url).slice(0,120));return {action:'deny'};}
-    // Load it here instead of spawning a window.
-    //
-    // Not synchronously: `loadURL` called from inside the window-open handler is dropped,
-    // because Chromium is still resolving the open request and the navigation is
-    // cancelled as part of denying it. Deferring one tick lets the handler return first,
-    // then the load runs normally. Measured: the synchronous call left the page on the
-    // sign-in screen with no navigation at all.
-    // Navigate the task view by asking the page to do it, not by calling loadURL on the
-    // webContents. `loadURL` from the window-open handler is dropped even when deferred:
-    // measured, `window.open` returned null and the page stayed on the sign-in screen.
-    // Setting `location.href` inside the page goes through the normal navigation path,
-    // which the will-navigate handler already vets.
-    setTimeout(()=>{
-      try{
-        contents.executeJavaScript(
-          'location.href=' + JSON.stringify(url), true).catch(()=>{});
-      }catch{}
-    }, 0);
-    return {action:'deny'};
+    if(!popupAllowed(url)){
+      log('已阻止站外弹窗：'+String(url).slice(0,120));
+      return {action:'deny'};
+    }
+    return {
+      action:'allow',
+      overrideBrowserWindowOptions:{
+        parent:win&&!win.isDestroyed()?win:undefined,
+        width:560,
+        height:680,
+        autoHideMenuBar:true,
+        backgroundColor:'#ffffff',
+        webPreferences:{
+          nodeIntegration:false,
+          nodeIntegrationInSubFrames:false,
+          contextIsolation:true,
+          sandbox:true,
+          webSecurity:true,
+          webviewTag:false,
+          allowRunningInsecureContent:false,
+        },
+      },
+    };
+  });
+  contents.on('did-create-window',(childWindow)=>{
+    taskPopupWindows.add(childWindow);
+    childWindow.once('closed',()=>taskPopupWindows.delete(childWindow));
+    try{childWindow.setMenuBarVisibility?.(false);}catch{}
+    attachChildPopupGuards(childWindow.webContents);
   });
   contents.on('will-navigate',(event,url)=>{
     if(frozenContents===contents&&!freezePermitOnce){
@@ -1934,7 +2017,8 @@ function configureTargetContents(contents,generation) {
       return;
     }
     const webScope=activeTask?.id===browserTaskId?taskWebScope(activeTask):null;
-    if(webScope&&scopeMainFrameNavigations>=webScope.max_depth+1){
+    const enforceDepthBudget=Boolean(webScope&&targetProxyConfigured&&!isLoginProviderURL(url));
+    if(enforceDepthBudget&&scopeMainFrameNavigations>=webScope.max_depth+1){
       event.preventDefault();log('网站任务的页面导航深度预算已用尽；当前导航未发送');return;
     }
     // Allow http/https navigation freely during interactive testing when not paused.
@@ -1942,7 +2026,12 @@ function configureTargetContents(contents,generation) {
     console.error('[nav] url=' + String(url).slice(0,90) + ' scope=' + String(scope)
       + ' inScope=' + inScope(url,scope) + ' paused=' + paused + ' allowed=' + allowed);
     if(!allowed)event.preventDefault();
-    else if(webScope)scopeMainFrameNavigations++;
+    else {
+      if(enforceDepthBudget)scopeMainFrameNavigations++;
+      if(!browserTaskId&&!activeBrowserExecution&&/^https?:\/\//i.test(String(url||''))){
+        try{scope=new URL(url).origin;}catch{}
+      }
+    }
   });
   contents.on('will-redirect',(event,url)=>{
     if(frozenContents===contents&&!freezePermitOnce){
@@ -1951,7 +2040,11 @@ function configureTargetContents(contents,generation) {
       emit('page-freeze-blocked',{url,blocked:freezeBlocked});
       return;
     }
-    if((!/^https?:\/\//i.test(String(url||''))&&!inScope(url,scope)&&!isLoginProviderURL(url))||paused)event.preventDefault();
+    if((!/^https?:\/\//i.test(String(url||''))&&!inScope(url,scope)&&!isLoginProviderURL(url))||paused){
+      event.preventDefault();
+    }else if(!browserTaskId&&!activeBrowserExecution&&/^https?:\/\//i.test(String(url||''))){
+      try{scope=new URL(url).origin;}catch{}
+    }
   });
   contents.on('did-navigate',(_e,url)=>{
     if(!isCurrent())return;
@@ -2057,6 +2150,10 @@ async function attachTarget(taskId=null,{browserContextRef=null,targetOrigin=nul
   const partition=browserContextRef!==null?freshEvaluatorPartition(taskId,browserContextRef):
     taskId?taskPartition(taskId):'bba-unbound-'+randomUUID();
   const ses=session.fromPartition(partition);
+  if(typeof ses.getUserAgent==='function'&&typeof ses.setUserAgent==='function'){
+    const cleanUa=sanitizeBrowserUserAgent(ses.getUserAgent());
+    if(cleanUa)ses.setUserAgent(cleanUa);
+  }
   if(taskId&&activeTask?.id===taskId&&!scopeContract)scopeContract=taskWebScope(activeTask);
   const origin=taskId?normalizeTaskProxyOrigin(taskId,targetOrigin,scopeContract):null;
   let newProxy=null;
@@ -2102,7 +2199,7 @@ async function attachTarget(taskId=null,{browserContextRef=null,targetOrigin=nul
       // scopeContract is null for a task created without one, which the API only
       // admits for a supported loopback fixture origin (audit_tasks_api.py:518-521).
       // Say so explicitly so a missing contract cannot silently mean "unscoped".
-      const attached=await attachTaskLocalProxySession(ses,origin,{proxyOptions,scopeContract,unscopedFixture:scopeContract===null});
+      const attached=await getTaskLocalProxySession().attachTaskLocalProxySession(ses,origin,{proxyOptions,scopeContract,unscopedFixture:scopeContract===null});
       newProxy=attached.proxy;
       tlsTrustConfigured=attached.tlsTrustConfigured;
       proxyConfigured=attached.proxyConfigured;
@@ -2138,25 +2235,25 @@ async function attachTarget(taskId=null,{browserContextRef=null,targetOrigin=nul
   ses.webRequest.onBeforeRequest((d,callback)=>{
     let commandRouteAllowed=true;
     const command=activeBrowserExecution;
-    if(command&&command.taskId===browserTaskId){
+    const hasActiveCommand=Boolean(command&&command.taskId===browserTaskId);
+    if(hasActiveCommand){
       try{
         const url=new URL(d.url);
         commandRouteAllowed=url.origin===scope&&
           command.allowedRequests.has(`${String(d.method).toUpperCase()} ${url.pathname}`)&&!url.search&&!url.hash;
       }catch{commandRouteAllowed=false;}
     }
-    // A page pulls its own scripts, styles and images from sibling hosts. Requiring an exact
-    // origin match cancelled all of them, so the document arrived without its libraries and
-    // every later probe ran against a half-built page. Same-site reads are admitted; writes
-    // and cross-site hosts are not.
-    const sameSiteRead=!paused&&sameSiteSubresource(d.url,scope,d.method);
-    // A login handshake leaves the task's site by design: zhihu's WeChat button navigates
-    // the main frame to `open.weixin.qq.com/connect/qrconnect`, and the QQ button to
-    // `graph.qq.com`. Those requests were cancelled here -- the one gate that decides
-    // whether a request is sent at all -- so the popup opened, the redirect was attempted,
-    // and nothing ever loaded. `will-navigate` was not the blocker; this was.
-    const loginHop=!paused&&isLoginProviderURL(d.url);
-    const allowed=!paused&&(inScope(d.url,scope)||sameSiteRead||loginHop)&&commandRouteAllowed;
+    const decision=shouldAllowBrowserRequest({
+      url:d.url,
+      method:d.method,
+      scope,
+      paused,
+      proxyMode,
+      hasActiveCommand,
+      commandRouteAllowed,
+      allowExternalTargets:ALLOW_EXTERNAL_TARGETS,
+    });
+    const allowed=decision.allowed;
     // Record why a request was cancelled. Without this the operator sees a page that says
     // Forbidden and has no way to tell a server refusal from our own interception.
     if(!allowed){
@@ -2164,8 +2261,9 @@ async function attachTarget(taskId=null,{browserContextRef=null,targetOrigin=nul
         const fs=require('node:fs');
         fs.appendFileSync(require('node:path').join(require('node:os').tmpdir(),'bba-blocked.log'),
           JSON.stringify({url:String(d.url).slice(0,120),type:d.resourceType,
-            paused,in_scope:inScope(d.url,scope),same_site_read:sameSiteRead,scope:String(scope||''),
-            command_allowed:commandRouteAllowed,has_command:!!command})+ '\n');
+            reason:decision.reason,login_hop:isLoginProviderURL(d.url),
+            paused,in_scope:inScope(d.url,scope),scope:String(scope||''),
+            command_allowed:commandRouteAllowed,has_command:hasActiveCommand})+ '\n');
       }catch{}
     }
     if(allowed){
@@ -2191,7 +2289,7 @@ async function attachTarget(taskId=null,{browserContextRef=null,targetOrigin=nul
         if(d.requestHeaders&&!r.request_headers.length)r.request_headers=sanitizeHeaders(d.requestHeaders,'request',r.url);
         r.request_shape=requestShapeForTaskObservation(d,d.requestHeaders);
         if(String(r.method).toUpperCase()==='POST'&&activeTask?.id===browserTaskId&&activeTask.status==='created')
-          manualHttpReplay.capturePostForm(browserTaskId,r.id,d,d.requestHeaders,r.request_shape);
+          getManualHttpReplay().capturePostForm(browserTaskId,r.id,d,d.requestHeaders,r.request_shape);
         emitNetworkRow(r);
         if(process.env.BBA_DESKTOP_E2E==='1'&&
            process.env.BBA_ENABLE_DISPOSABLE_RUNTIME_TRACE_CORRELATION==='1'){
@@ -2450,6 +2548,11 @@ return dshModelCache||String(fallback||'');
 // folder that is (and change it). Everything here lives at module scope: a `let` between `case`
 // labels is still uninitialised when the case runs and throws a temporal-dead-zone error.
 var agentWorkspaceCache=null;
+function defaultScratchWorkspace(){
+  const dir=require('node:path').join(app.getPath('userData'),'scratch-workspace');
+  try{ require('node:fs').mkdirSync(dir,{recursive:true}); }catch{}
+  return dir;
+}
 function workspaceFile(){
   return require('node:path').join(app.getPath('userData'),'workspace.json');
 }
@@ -2459,7 +2562,7 @@ function agentWorkspace(){
     const saved=JSON.parse(require('node:fs').readFileSync(workspaceFile(),'utf8'));
     if(saved&&typeof saved.path==='string'&&saved.path)agentWorkspaceCache=saved.path;
   }catch{/* no saved workspace yet */}
-  if(!agentWorkspaceCache)agentWorkspaceCache=process.cwd();
+  if(!agentWorkspaceCache)agentWorkspaceCache=defaultScratchWorkspace();
   return agentWorkspaceCache;
 }
 // Workspaces are folders. One workspace is one folder on disk, and it can be bound to any
@@ -2475,6 +2578,9 @@ function readWorkspaces(){
   const path=require('node:path');
   try{
     const saved=JSON.parse(fs.readFileSync(workspacesFile(),'utf8'));
+    if(saved&&saved.schema==='bba-workspaces-v1'&&Array.isArray(saved.workspaces)){
+      return saved.workspaces.filter(w=>w&&typeof w.path==='string'&&w.path);
+    }
     if(Array.isArray(saved?.workspaces)&&saved.workspaces.length){
       return saved.workspaces.filter(w=>w&&typeof w.path==='string'&&w.path);
     }
@@ -2490,7 +2596,7 @@ function writeWorkspaces(list){
 }
 
 function workspaceSource(){
-  return agentWorkspace()===process.cwd()?'cwd':'chosen';
+  return agentWorkspace()===defaultScratchWorkspace()?'cwd':'chosen';
 }
 
 // Freezing stops the page from navigating away while the agent probes it repeatedly. It is a
@@ -2814,9 +2920,853 @@ async function drivePageProbe(probeId, data) {
   }
 }
 
+const UNAUTH_ALLOWED_ACTIONS = new Set([
+  'auth-status', 'auth-login', 'auth-logout', 'auth-server-config', 'auth-server-ping',
+  'window-minimize', 'window-maximize', 'window-close', 'app-info',
+]);
+const ADMIN_ALLOWED_ACTIONS = new Set([
+  'window-minimize', 'window-maximize', 'window-close',
+  'admin-server-status', 'admin-server-restart', 'admin-export-client-config',
+  'admin-login-prefs-load', 'admin-login-prefs-save', 'admin-api-request',
+]);
+
+function managedPermissionError() {
+  const err = new Error(managedAuthClient.ERROR_MESSAGES.permission_denied);
+  err.code = 'permission_denied';
+  return err;
+}
+
+function checkManagedFeaturePermission(kind) {
+  if (appEdition !== 'managed' || !managedSession) return;
+  const perms = managedSession.permissions || {};
+  if (['pentest-request', 'pen-test-request', 'logic-request'].includes(kind) && perms.pentest === false) {
+    throw managedPermissionError();
+  }
+  if (['navigate', 'reload', 'back', 'forward', 'isolation-open', 'task-resume-browser', 'task-simulated-login',
+       'browser-open', 'browser-inspect', 'browser-click', 'browser-fill', 'browser-screenshot', 'eval-in-page', 'drive-page-probe', 'drive-xss-probe'].includes(kind) && perms.browser === false) {
+    throw managedPermissionError();
+  }
+  if (['ssh-hosts-list', 'ssh-host-save', 'ssh-host-delete', 'ssh-env-select', 'ssh-test', 'ssh-exec', 'ssh-open-terminal'].includes(kind) && perms.ssh === false) {
+    throw managedPermissionError();
+  }
+  if (['export', 'task-report-export', 'conversation-export', 'readable-transcripts-open', 'export-pdf-report'].includes(kind) && perms.export === false) {
+    throw managedPermissionError();
+  }
+  if (kind === 'dsh-provider-models' && perms.custom_model === false && !managedSession?.policy?.managed_model?.enabled) {
+    throw managedPermissionError();
+  }
+  if ((kind === 'credential-save' || kind === 'credential-delete') && (perms.custom_model === false || managedSession?.policy?.managed_model?.enabled)) {
+    throw managedPermissionError();
+  }
+}
+
+function resolveManagedModelConfig(session) {
+  const mm = session?.policy?.managed_model;
+  if (!mm || !mm.enabled || !mm.model || !mm.base_url) return null;
+  const serverBase = String(session.serverUrl || '').replace(/\/+$/, '');
+  const resolveEndpoint = raw => {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    if (val.startsWith('/')) return serverBase ? `${serverBase}${val}` : '';
+    return val.replace(/\/+$/, '');
+  };
+  const proxyMode = mm.proxy_mode !== false;
+  const baseUrl = resolveEndpoint(mm.base_url);
+  if (!baseUrl) return null;
+  const cerebellumUrl = resolveEndpoint(mm.cerebellum_base_url);
+  return {
+    proxy_mode: proxyMode,
+    base_url: baseUrl,
+    model: String(mm.model).trim(),
+    api_key: proxyMode ? String(session.token || '') : String(mm.api_key || ''),
+    cerebellum_base_url: cerebellumUrl,
+    cerebellum_model: String(mm.cerebellum_model || '').trim(),
+    cerebellum_api_key: proxyMode ? String(session.token || '') : String(mm.cerebellum_api_key || mm.api_key || ''),
+  };
+}
+
+function managedModelSignature(mm) {
+  if (!mm || !mm.enabled) return 'disabled';
+  return JSON.stringify([
+    Boolean(mm.proxy_mode !== false),
+    mm.base_url || '',
+    mm.model || '',
+    mm.cerebellum_base_url || '',
+    mm.cerebellum_model || '',
+  ]);
+}
+
+function recordManagedActivity(event, { target = '', detail = '', taskId = '' } = {}) {
+  if (appEdition !== 'managed' || !managedSession?.token || managedSession?.passwordChangeRequired) return;
+  const parts = [];
+  if (target) parts.push(`目标: ${String(target).slice(0, 180)}`);
+  if (taskId) parts.push(`任务: ${String(taskId).slice(0, 36)}`);
+  if (detail) parts.push(String(detail).slice(0, 240));
+  managedAuditQueue.push({
+    event: String(event || 'client_activity'),
+    target: String(target || '').slice(0, 200),
+    detail: parts.join(' | ').slice(0, 400),
+  });
+  if (managedAuditQueue.length > 200) {
+    managedAuditQueue.splice(0, managedAuditQueue.length - 200);
+  }
+  if (managedAuditQueue.length >= 10) {
+    void flushManagedAuditQueue();
+  } else if (!managedAuditFlushTimer) {
+    managedAuditFlushTimer = setTimeout(() => {
+      managedAuditFlushTimer = null;
+      void flushManagedAuditQueue();
+    }, 5000);
+    if (typeof managedAuditFlushTimer.unref === 'function') managedAuditFlushTimer.unref();
+  }
+}
+
+async function flushManagedAuditQueue() {
+  if (managedAuditFlushTimer) {
+    clearTimeout(managedAuditFlushTimer);
+    managedAuditFlushTimer = null;
+  }
+  if (!managedAuditQueue.length || !managedSession?.token || !managedSession?.serverUrl) return;
+  const batch = managedAuditQueue.splice(0, 50);
+  try {
+    await managedAuthClient.reportClientAudit({
+      serverUrl: managedSession.serverUrl,
+      token: managedSession.token,
+      events: batch,
+    });
+  } catch {
+    // Re-queue up to 100 events if transiently offline.
+    managedAuditQueue = [...batch, ...managedAuditQueue].slice(-100);
+  }
+}
+
+function extractTargetFromParams(params) {
+  if (!params || typeof params !== 'object') return '';
+  if (typeof params.target_url === 'string' && params.target_url.trim()) return params.target_url.trim();
+  if (typeof params.url === 'string' && params.url.trim()) return params.url.trim();
+  if (typeof params.host === 'string' && params.host.trim()) return params.host.trim();
+  if (typeof params.target === 'string' && params.target.trim()) return params.target.trim();
+  if (params.params && typeof params.params === 'object') return extractTargetFromParams(params.params);
+  return '';
+}
+
+function enforceManagedTargetScope(target, actionName = '') {
+  if (appEdition !== 'managed' || !managedSession) return;
+  const cleanTarget = String(target || '').trim();
+  if (!cleanTarget) return;
+  const verdict = managedPolicy.evaluateTargetScope(cleanTarget, managedSession.policy?.scope_policy);
+  if (!verdict.allowed) {
+    recordManagedActivity('client_scope_blocked', {
+      target: cleanTarget,
+      detail: `${actionName || 'operation'} 被范围策略拦截 (${verdict.reason}${verdict.matchedRule ? `: ${verdict.matchedRule}` : ''})`,
+    });
+    const err = new Error(
+      verdict.reason === 'target_in_denylist'
+        ? `目标 ${cleanTarget} 命中管理员禁止列表 (${verdict.matchedRule})，操作已被拦截。`
+        : `目标 ${cleanTarget} 不在管理员允许的测试范围白名单内，操作已被拦截。`,
+    );
+    err.code = 'scope_denied';
+    throw err;
+  }
+}
+
+function stopManagedSseStream() {
+  if (managedSseReconnectTimer) {
+    clearTimeout(managedSseReconnectTimer);
+    managedSseReconnectTimer = null;
+  }
+  if (managedSseAbortController) {
+    try { managedSseAbortController.abort(); } catch {}
+    managedSseAbortController = null;
+  }
+}
+
+function scheduleManagedSseReconnect(delayMs = 3000) {
+  if (appEdition !== 'managed' || !managedSession || managedSession.passwordChangeRequired) return;
+  if (managedSseReconnectTimer) return;
+  managedSseReconnectTimer = setTimeout(() => {
+    managedSseReconnectTimer = null;
+    void startManagedSseStream();
+  }, delayMs);
+  if (typeof managedSseReconnectTimer.unref === 'function') managedSseReconnectTimer.unref();
+}
+
+async function startManagedSseStream() {
+  stopManagedSseStream();
+  if (appEdition !== 'managed' || !managedSession?.token || !managedSession?.serverUrl || managedSession.passwordChangeRequired) {
+    return;
+  }
+  const { serverUrl, token } = managedSession;
+  const ac = new AbortController();
+  managedSseAbortController = ac;
+  try {
+    const res = await fetch(`${String(serverUrl).replace(/\/+$/, '')}/api/auth/events`, {
+      method: 'GET',
+      headers: { Accept: 'text/event-stream', Authorization: `Bearer ${token}` },
+      signal: ac.signal,
+      redirect: 'error',
+    });
+    if (res.status === 401 || res.status === 403) {
+      const data = await res.json().catch(() => ({}));
+      await lockManagedSessionAndRedirect(data?.message || '当前会话已失效，请重新登录。');
+      return;
+    }
+    if (!res.ok || !res.body) {
+      scheduleManagedSseReconnect(5000);
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (!ac.signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() || '';
+      for (const block of blocks) {
+        let evName = 'message';
+        const dataLines = [];
+        for (const line of block.split(/\r?\n/)) {
+          if (!line || line.startsWith(':')) continue;
+          if (line.startsWith('event:')) evName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (!dataLines.length) continue;
+        let payload = {};
+        try { payload = JSON.parse(dataLines.join('\n')); } catch {}
+        if (evName === 'session_revoked') {
+          await lockManagedSessionAndRedirect(payload?.message || '当前登录会话已被管理员强制下线，请重新登录。');
+          return;
+        }
+        if (evName === 'policy_updated') {
+          void runManagedHeartbeat();
+        }
+        if (evName === 'team_intel_updated') {
+          void syncManagedTeamIntel();
+        }
+      }
+    }
+    if (!ac.signal.aborted) scheduleManagedSseReconnect(3000);
+  } catch (err) {
+    if (!ac.signal.aborted) scheduleManagedSseReconnect(5000);
+  }
+}
+
+function stopManagedHeartbeat() {
+  if (managedHeartbeatTimer) {
+    clearInterval(managedHeartbeatTimer);
+    managedHeartbeatTimer = null;
+  }
+  managedHeartbeatFailures = 0;
+}
+
+async function stopActiveKernelAndBrowser() {
+  try { controller?.abort(); } catch {}
+  try { stopTaskEventStream(); } catch {}
+  if (dshBridge) {
+    const bridge = dshBridge;
+    dshBridge = null;
+    dshWorkspace = null;
+    dshBindingContract = 'unavailable';
+    try { await Promise.race([bridge.close(), new Promise(r => setTimeout(r, 3000))]); } catch {}
+  }
+  if (view && !view.webContents.isDestroyed()) {
+    try { browserVisible = false; view.setVisible(false); } catch {}
+  }
+}
+
+function probeConfigFilePath() {
+  return path.join(app.getPath('userData'), 'probe-config.json');
+}
+
+/**
+ * Where `pentest/probe-client.cjs` actually looks for the probe settings.
+ *
+ * That module hard-codes `%APPDATA%\blackboxanalyze\probe-config.json`, which is
+ * NOT Electron's userData directory (`%APPDATA%\Blackbox Analyze`). Writing only
+ * to userData produced a file the kernel never read, so the UI would report a
+ * saved address while every probe call still went to the default. Both paths are
+ * written; this one is authoritative for the kernel.
+ */
+function probeClientConfigPath() {
+  const appData = process.env.APPDATA || '';
+  if (!appData) return null;
+  return path.join(appData, 'blackboxanalyze', 'probe-config.json');
+}
+
+/**
+ * Read the personal-edition probe settings.
+ *
+ * `pentest/probe-client.cjs` already reads this exact file, but it looks under
+ * %APPDATA%\blackboxanalyze, which is not where Electron's userData lands for
+ * every install. Writing here and reporting the path keeps one source of truth
+ * visible in the UI instead of a file the user has to guess at.
+ */
+function readProbeConfigFile() {
+  const filePath = probeConfigFilePath();
+  const clientPath = probeClientConfigPath();
+  const defaults = { probe_url: '', probe_token: '', shared_oob_domain: '', path: clientPath || filePath, exists: false };
+  // Prefer the kernel's own file: if the two ever disagree, the one the probe
+  // client reads is the truth the user cares about.
+  for (const candidate of [clientPath, filePath]) {
+    if (!candidate) continue;
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      if (!parsed || typeof parsed !== 'object') continue;
+      return {
+        probe_url: typeof parsed.probe_url === 'string' ? parsed.probe_url : '',
+        probe_token: typeof parsed.probe_token === 'string' ? parsed.probe_token : '',
+        shared_oob_domain: typeof parsed.shared_oob_domain === 'string' ? parsed.shared_oob_domain : '',
+        path: candidate,
+        exists: true,
+      };
+    } catch { /* try the next candidate */ }
+  }
+  return defaults;
+}
+
+function normalizeProbeUrl(value) {
+  const raw = String(value || '').trim().replace(/\/+$/, '');
+  if (!raw) return '';
+  let parsed;
+  try { parsed = new URL(raw); } catch { throw new Error('探针地址格式无效，需要 http:// 或 https:// 开头的完整地址'); }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('探针地址只支持 http:// 或 https://');
+  }
+  return raw;
+}
+
+function saveProbeConfigFile(patch = {}) {
+  const probeUrl = normalizeProbeUrl(patch.probe_url);
+  const token = String(patch.probe_token || '').trim().slice(0, 500);
+  const oob = String(patch.shared_oob_domain || '').trim().slice(0, 180);
+  const payload = { probe_url: probeUrl, probe_token: token, shared_oob_domain: oob };
+  // Write both locations: the kernel reads the %APPDATA%\blackboxanalyze copy,
+  // while userData is where this app keeps its own settings. Writing only one
+  // leaves either the UI or the probe client reading a stale address.
+  const written = [];
+  for (const target of [probeClientConfigPath(), probeConfigFilePath()]) {
+    if (!target) continue;
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, JSON.stringify(payload, null, 2), 'utf8');
+      written.push(target);
+    } catch { /* report the paths that did land rather than failing the whole save */ }
+  }
+  if (!written.length) throw new Error('探针配置写入失败，请检查目录权限');
+  // The kernel reads BBA_PROBE_URL from its own environment, which was fixed at
+  // spawn time. Report that a restart is needed rather than pretending a saved
+  // file takes effect on the running session.
+  return { saved: true, path: written[0], paths: written, ...payload, restart_required: true };
+}
+
+async function testProbeEndpoint({ probe_url, probe_token } = {}) {
+  const saved = readProbeConfigFile();
+  const url = normalizeProbeUrl(probe_url || saved.probe_url) || 'http://127.0.0.1:8910';
+  const token = String(probe_token || saved.probe_token || '').trim();
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const headers = { Accept: 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(`${url}/api/probe/health`, { headers, signal: controller.signal });
+    const latency = Date.now() - startedAt;
+    if (!response.ok) {
+      return { ok: false, probe_url: url, latency_ms: latency, error: `探针返回 HTTP ${response.status}` };
+    }
+    const body = await response.json().catch(() => null);
+    const engines = body && body.engines ? Object.keys(body.engines).filter(k => body.engines[k]?.available) : [];
+    return {
+      ok: true, probe_url: url, latency_ms: latency,
+      service: body?.service || '', version: body?.version || '',
+      auth_required: Boolean(body?.auth_required), engines,
+    };
+  } catch (error) {
+    return {
+      ok: false, probe_url: url, latency_ms: Date.now() - startedAt,
+      error: error?.name === 'AbortError' ? '连接超时（8 秒）' : String(error?.message || '连接失败'),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function resolveManagedProbeEnv() {
+  if (appEdition !== 'managed' || !managedSession) return {};
+  const pn = managedPolicy.normalizeProbeNodePolicy(managedSession.policy?.probe_node || {});
+  const chosen = managedPolicy.selectProbeNode(pn);
+  const env = {};
+  if (managedSession.serverUrl && managedSession.token) {
+    env.BBA_CONTROL_URL = String(managedSession.serverUrl).replace(/\/+$/, '');
+    env.BBA_CONTROL_TOKEN = String(managedSession.token);
+  }
+  if (pn.enabled) {
+    if (chosen.url) env.BBA_PROBE_URL = chosen.url;
+    if (chosen.token) env.BBA_PROBE_TOKEN = chosen.token;
+    if (Array.isArray(pn.nodes) && pn.nodes.length) {
+      env.BBA_PROBE_NODES_JSON = JSON.stringify(pn.nodes);
+    }
+    if (pn.shared_oob_domain) env.BBA_SHARED_OOB_DOMAIN = pn.shared_oob_domain;
+  }
+  if (Array.isArray(managedTeamIntel.suppressions) && managedTeamIntel.suppressions.length) {
+    env.BBA_SUPPRESSION_RULES_JSON = JSON.stringify(managedTeamIntel.suppressions);
+  }
+  return env;
+}
+
+async function syncManagedTeamIntel() {
+  if (appEdition !== 'managed' || !managedSession?.token || !managedSession?.serverUrl || managedSession.passwordChangeRequired) {
+    return null;
+  }
+  try {
+    const base = String(managedSession.serverUrl).replace(/\/+$/, '');
+    const res = await fetch(`${base}/api/client/team-intel`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${managedSession.token}` },
+      redirect: 'error',
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data && data.ok) {
+      managedTeamIntel = {
+        suppressions: Array.isArray(data.suppressions) ? data.suppressions : [],
+        knowledge: Array.isArray(data.knowledge) ? data.knowledge : [],
+        probe_node: data.probe_node || null,
+      };
+    }
+    return managedTeamIntel;
+  } catch {
+    return null;
+  }
+}
+
+async function lockManagedSessionAndRedirect(reason = '') {
+  stopManagedSseStream();
+  stopManagedHeartbeat();
+  await flushManagedAuditQueue();
+  const prevToken = managedSession?.token || '';
+  const prevServer = managedSession?.serverUrl || '';
+  managedSession = null;
+  managedTeamIntel = { suppressions: [], knowledge: [], probe_node: null };
+  managedWorkbenchAttached = false;
+  managedLogoutReason = String(reason || '');
+  if (prevToken && prevServer) {
+    void managedAuthClient.logout({ serverUrl: prevServer, token: prevToken }).catch(() => {});
+  }
+  await stopActiveKernelAndBrowser();
+  if (win && !win.isDestroyed()) {
+    await win.loadFile(path.join(__dirname, loginPage));
+  }
+}
+
+async function runManagedHeartbeat() {
+  if (appEdition !== 'managed' || !managedSession || managedSession.passwordChangeRequired) return;
+  const { serverUrl, token } = managedSession;
+  const device = editionConfig.getDeviceIdentity(app.getPath('userData'));
+  try {
+    const res = await managedAuthClient.heartbeat({ serverUrl, token, deviceId: device.deviceId });
+    managedHeartbeatFailures = 0;
+    if (managedSession && managedSession.token === token) {
+      const prevSig = managedModelSignature(managedSession.policy?.managed_model);
+      const prevSec = managedHeartbeatIntervalSec;
+      if (res.refreshed_token) {
+        managedSession.token = res.refreshed_token;
+        if (res.expires_at) managedSession.expiresAt = res.expires_at;
+        void startManagedSseStream();
+      }
+      managedSession.user = res.user;
+      managedSession.permissions = res.permissions;
+      managedSession.policy = res.policy;
+      void syncManagedTeamIntel();
+      const nextSig = managedModelSignature(res.policy?.managed_model);
+      const nextSec = Math.max(5, Math.min(3600, Number(res.policy?.heartbeat_interval_sec || 60)));
+      if (nextSec !== prevSec) {
+        startManagedHeartbeat();
+      }
+      if (nextSig !== prevSig && dshBridge) {
+        const bridge = dshBridge;
+        dshBridge = null;
+        dshWorkspace = null;
+        dshBindingContract = 'unavailable';
+        try { await Promise.race([bridge.close(), new Promise(r => setTimeout(r, 2500))]); } catch {}
+        emit('dsh', { type: 'system', text: '管理员已更新托管模型配置，内核将在下次对话时自动使用新配置。' });
+      }
+      emit('auth-session-updated', {
+        edition: appEdition,
+        authenticated: true,
+        user: res.user,
+        permissions: res.permissions,
+        policy: res.policy,
+        server_url: serverUrl,
+      });
+    }
+  } catch (error) {
+    const code = String(error?.code || '');
+    if (['session_revoked', 'session_expired', 'account_disabled', 'account_expired', 'auth_required', 'device_revoked'].includes(code) || error?.status === 401 || error?.status === 403) {
+      await lockManagedSessionAndRedirect(error.message || '当前会话已失效，请重新登录。');
+      return;
+    }
+    managedHeartbeatFailures += 1;
+    const requireOnline = managedSession?.policy?.require_online_heartbeat !== false;
+    if (requireOnline && managedHeartbeatFailures >= 3) {
+      await lockManagedSessionAndRedirect('与管理控制端心跳校验连续失败，客户端已锁定，请重新登录。');
+    }
+  }
+}
+
+function startManagedHeartbeat() {
+  stopManagedHeartbeat();
+  const sec = Math.max(5, Math.min(3600, Number(managedSession?.policy?.heartbeat_interval_sec || 60)));
+  managedHeartbeatIntervalSec = sec;
+  managedHeartbeatTimer = setInterval(() => { void runManagedHeartbeat(); }, sec * 1000);
+}
+
+function prewarmDshKernel() {
+  if (smoke || sessionChainMode || mcpBrowser || smokeContextReset || smokeRealConversation) return null;
+  if (appEdition === 'admin') return null;
+  if (appEdition === 'managed' && !managedSession) return null;
+  if (dshBridge || dshStarting || dshClosing) return dshStartPromise || null;
+  if (!win || win.isDestroyed() || !win.webContents) return null;
+  const p = action(mcpInternalEvent(), 'dsh-start', { prewarm: true })
+    .catch(() => null)
+    .finally(() => { if (dshStartPromise === p) dshStartPromise = null; });
+  dshStartPromise = p;
+  return p;
+}
+
+async function enterManagedWorkbench() {
+  if (!win || win.isDestroyed()) return;
+  void prewarmDshKernel();
+  await win.loadFile(path.join(__dirname, simpleUIPage));
+  startManagedHeartbeat();
+  void startManagedSseStream();
+  if (process.env.BBA_DISABLE_READABLE_TRANSCRIPTS !== '1') {
+    setTimeout(() => {
+      void syncAllReadableTranscripts({
+        userDataDir: app.getPath('userData'),
+        conversationStore,
+        taskChatHistoryStore,
+        readWorkspaces,
+      }).catch(() => {});
+    }, 1500);
+  }
+  if (!managedWorkbenchAttached && !smokeCapabilityUiTaskReportDom && !smokeTaskChatHistory && !smokeJoinedEvidenceUi && !smokeContextReset && !smokeRealConversation) {
+    managedWorkbenchAttached = true;
+    setTimeout(async () => {
+      if (!win || win.isDestroyed()) return;
+      try {
+        await win.webContents.executeJavaScript(`(async()=>typeof bounds==='function'?await bounds():false)()`, true).catch(() => false);
+        await attachTarget();
+        if (view && !view.webContents.isDestroyed()) view.setVisible(false);
+      } catch (error) {
+        console.error('[browser] attach after login failed:', String(error?.message || error).slice(0, 200));
+      }
+    }, 150);
+  }
+}
+
 async function action(event, kind, data) {
   if (!validSender(event)) throw new Error('Untrusted IPC sender');
+  if (appEdition === 'admin' && !ADMIN_ALLOWED_ACTIONS.has(kind)) {
+    throw Object.assign(new Error('admin_console_action_not_allowed'), { code: 'admin_console_action_not_allowed' });
+  }
+  if (appEdition === 'managed' && !managedSession && !UNAUTH_ALLOWED_ACTIONS.has(kind)) {
+    throw Object.assign(new Error(managedAuthClient.ERROR_MESSAGES.auth_required), { code: 'auth_required' });
+  }
+  if (appEdition === 'managed' && managedSession?.passwordChangeRequired && !UNAUTH_ALLOWED_ACTIONS.has(kind) && kind !== 'auth-change-password') {
+    throw Object.assign(new Error(managedAuthClient.ERROR_MESSAGES.password_change_required), { code: 'password_change_required' });
+  }
+  checkManagedFeaturePermission(kind);
   switch (kind) {
+    case 'app-info': {
+      // Single source of truth for the UI version label: package.json.
+      // app.getVersion() reads it in both dev and packaged builds, so
+      // bumping the version there is the only edit a release needs.
+      return { version: app.getVersion(), edition: appEdition };
+    }
+    case 'auth-status': {
+      const prefs = editionConfig.loadManagedClientPreferences({
+        argv: process.argv,
+        env: process.env,
+        rootDir: __dirname,
+        userDataDir: app.getPath('userData'),
+        exePath: process.execPath,
+        safeStorage,
+        isPackaged: app.isPackaged,
+      });
+      const reason = managedLogoutReason;
+      if (reason && !managedSession) managedLogoutReason = '';
+      return {
+        edition: appEdition,
+        edition_label: editionConfig.editionDisplayName(appEdition),
+        authenticated: appEdition === 'personal' ? true : Boolean(managedSession && !managedSession.passwordChangeRequired),
+        password_change_required: Boolean(managedSession?.passwordChangeRequired),
+        server_url: managedSession?.serverUrl || prefs.serverUrl,
+        server_locked: prefs.serverLocked,
+        remember_username: prefs.rememberUsername,
+        remembered_username: prefs.rememberedUsername,
+        remember_password: prefs.rememberPassword,
+        remembered_password: prefs.rememberedPassword,
+        logout_reason: reason,
+        user: managedSession?.user || null,
+        permissions: managedSession?.permissions || null,
+        policy: managedSession?.policy || null,
+      };
+    }
+    case 'auth-server-config': {
+      const prefs = editionConfig.loadManagedClientPreferences({
+        argv: process.argv,
+        env: process.env,
+        rootDir: __dirname,
+        userDataDir: app.getPath('userData'),
+        exePath: process.execPath,
+        isPackaged: app.isPackaged,
+      });
+      if (prefs.serverLocked) throw new Error('控制端服务器地址已由管理员锁定');
+      const saved = editionConfig.saveManagedClientPreferences(app.getPath('userData'), {
+        controlServerUrl: data?.server_url,
+      });
+      return { ok: true, server_url: saved.controlServerUrl };
+    }
+    case 'auth-server-ping': {
+      const prefs = editionConfig.loadManagedClientPreferences({
+        argv: process.argv,
+        env: process.env,
+        rootDir: __dirname,
+        userDataDir: app.getPath('userData'),
+        exePath: process.execPath,
+        isPackaged: app.isPackaged,
+      });
+      const targetUrl = editionConfig.validControlServerUrl(data?.server_url) || prefs.serverUrl;
+      if (!targetUrl) throw new Error(managedAuthClient.ERROR_MESSAGES.invalid_server_url);
+      const pingTimeoutMs = Math.max(500, Math.min(8000, Number(data?.timeout_ms) || 5000));
+      return managedAuthClient.pingServer(targetUrl, pingTimeoutMs);
+    }
+    case 'auth-login': {
+      if (appEdition !== 'managed') throw new Error('仅管理版客户端支持此登录流程');
+      const prefs = editionConfig.loadManagedClientPreferences({
+        argv: process.argv,
+        env: process.env,
+        rootDir: __dirname,
+        userDataDir: app.getPath('userData'),
+        exePath: process.execPath,
+        isPackaged: app.isPackaged,
+      });
+      const targetUrl = prefs.serverLocked
+        ? prefs.serverUrl
+        : (editionConfig.validControlServerUrl(data?.server_url) || prefs.serverUrl);
+      if (!targetUrl) throw new Error(managedAuthClient.ERROR_MESSAGES.invalid_server_url);
+      const device = editionConfig.getDeviceIdentity(app.getPath('userData'));
+      const res = await managedAuthClient.login({
+        serverUrl: targetUrl,
+        username: data?.username,
+        password: data?.password,
+        deviceId: device.deviceId,
+        deviceName: device.deviceName,
+        machineFingerprint: device.machineFingerprint,
+        appVersion: app.getVersion(),
+      });
+      const remember = data?.remember_password !== undefined
+        ? Boolean(data.remember_password)
+        : (data?.remember_username !== false);
+      editionConfig.saveManagedClientPreferences(app.getPath('userData'), {
+        ...(prefs.serverLocked ? {} : { controlServerUrl: targetUrl }),
+        rememberUsername: remember,
+        rememberedUsername: remember ? res.user.username : '',
+        rememberPassword: remember,
+        rememberedPassword: remember ? String(data?.password || '') : '',
+      }, { safeStorage });
+      managedLogoutReason = '';
+      const mustChangePassword = Boolean(res.user?.must_change_password);
+      managedSession = {
+        token: res.token,
+        expiresAt: res.expires_at,
+        user: res.user,
+        permissions: res.permissions,
+        policy: res.policy,
+        serverUrl: targetUrl,
+        rememberPassword: remember,
+        passwordChangeRequired: mustChangePassword,
+      };
+      if (!mustChangePassword) {
+        setImmediate(() => { void enterManagedWorkbench(); });
+      }
+      return {
+        ok: true,
+        must_change_password: mustChangePassword,
+        user: res.user,
+        permissions: res.permissions,
+        policy: res.policy,
+        server_url: targetUrl,
+      };
+    }
+    case 'auth-change-password': {
+      if (appEdition !== 'managed' || !managedSession) throw new Error('当前未登录管理版账号');
+      const oldPassword = String(data?.old_password || '');
+      const newPassword = String(data?.new_password || '');
+      const res = await managedAuthClient.changePassword({
+        serverUrl: managedSession.serverUrl,
+        token: managedSession.token,
+        oldPassword,
+        newPassword,
+      });
+      if (res.user) managedSession.user = res.user;
+      const wasForced = Boolean(managedSession.passwordChangeRequired);
+      managedSession.passwordChangeRequired = false;
+      const remember = data?.remember !== undefined ? Boolean(data.remember) : Boolean(managedSession.rememberPassword);
+      if (remember) {
+        editionConfig.saveManagedClientPreferences(app.getPath('userData'), {
+          rememberUsername: true,
+          rememberedUsername: managedSession.user?.username || '',
+          rememberPassword: true,
+          rememberedPassword: newPassword,
+        }, { safeStorage });
+      }
+      if (wasForced) {
+        setImmediate(() => { void enterManagedWorkbench(); });
+      }
+      return { ok: true, user: managedSession.user };
+    }
+    case 'auth-logout': {
+      if (appEdition !== 'managed') return { ok: true };
+      await lockManagedSessionAndRedirect('您已安全退出登录，请重新输入账号密码进入工作台。');
+      return { ok: true };
+    }
+    case 'admin-server-status': {
+      if (appEdition !== 'admin') throw new Error('admin_server_unavailable');
+      if (adminControlServer) {
+        return {
+          ...adminControlServer.info(),
+          running: true,
+          localManaged: true,
+          portInUse: false,
+        };
+      }
+      const adminPrefs = editionConfig.loadAdminServerPreferences(app.getPath('userData'));
+      const port = adminServerStartupIssue?.port || Number(process.env.BBA_CONTROL_PORT || adminPrefs.port || editionConfig.DEFAULT_ADMIN_PORT);
+      const { getLanUrls } = require('./managed-control-server.cjs');
+      const urls = getLanUrls(port);
+      return {
+        running: false,
+        localManaged: false,
+        portInUse: adminServerStartupIssue?.code === 'EADDRINUSE',
+        host: adminServerStartupIssue?.host || adminPrefs.host || '0.0.0.0',
+        port,
+        urls,
+        preferredUrl: urls[0] || `http://127.0.0.1:${port}`,
+        error: adminServerStartupIssue?.message || '',
+      };
+    }
+    case 'admin-login-prefs-load': {
+      if (appEdition !== 'admin') throw new Error('admin_server_unavailable');
+      const prefs = editionConfig.loadAdminLoginPreferences(app.getPath('userData'), { safeStorage });
+      return {
+        serverUrl: prefs.serverUrl,
+        remember: prefs.rememberPassword,
+        username: prefs.rememberedUsername,
+        password: prefs.rememberedPassword,
+      };
+    }
+    case 'admin-login-prefs-save': {
+      if (appEdition !== 'admin') throw new Error('admin_server_unavailable');
+      editionConfig.saveAdminLoginPreferences(app.getPath('userData'), {
+        ...(data?.serverUrl !== undefined ? { serverUrl: data.serverUrl } : {}),
+        remember: Boolean(data?.remember),
+        username: data?.username,
+        password: data?.password,
+      }, { safeStorage });
+      return { ok: true };
+    }
+    case 'admin-server-restart': {
+      if (appEdition !== 'admin') throw new Error('admin_server_unavailable');
+      const port = Number(data?.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('无效端口号 (1-65535)');
+      const prefs = editionConfig.saveAdminServerPreferences(app.getPath('userData'), { host: '0.0.0.0', port });
+      if (adminControlServer) await adminControlServer.stop();
+      adminControlServer = createManagedControlServer({
+        host: '0.0.0.0',
+        port: prefs.port,
+        dataDir: process.env.BBA_CONTROL_DATA_DIR || path.join(app.getPath('userData'), 'managed-control-data'),
+        appVersion: app.getVersion(),
+      });
+      const started = await adminControlServer.start();
+      adminServerStartupIssue = null;
+      return { ...started, running: true, localManaged: true, portInUse: false };
+    }
+    case 'admin-api-request': {
+      if (appEdition !== 'admin') throw new Error('admin_server_unavailable');
+      const base = editionConfig.validControlServerUrl(data?.server_url || data?.serverUrl);
+      if (!base) throw new Error('控制端地址格式无效，请填写如 192.168.166.8:8900');
+      const apiPath = String(data?.path || '');
+      if (!apiPath.startsWith('/api/') || apiPath.includes('..') || /\s/.test(apiPath)) {
+        throw new Error('控制端接口路径无效');
+      }
+      const method = String(data?.method || 'GET').toUpperCase();
+      if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+        throw new Error('不支持的请求方法');
+      }
+      const rawTimeout = Number(data?.timeout_ms);
+      const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 500 ? Math.min(rawTimeout, 15000) : 10000;
+      const token = typeof data?.token === 'string' ? data.token.trim() : '';
+      const hasBody = data?.body !== undefined && !['GET', 'HEAD'].includes(method);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let res;
+      try {
+        const headers = { Accept: 'application/json' };
+        if (hasBody) headers['Content-Type'] = 'application/json';
+        if (token) headers.Authorization = `Bearer ${token}`;
+        res = await fetch(`${base}${apiPath}`, {
+          method,
+          headers,
+          body: hasBody ? JSON.stringify(data.body) : undefined,
+          signal: controller.signal,
+          redirect: 'error',
+        });
+      } catch (error) {
+        const msg = error?.name === 'AbortError'
+          ? '连接控制端超时，请检查局域网地址或防火墙放行设置'
+          : '无法连接到控制端，请确认控制端服务已启动且局域网可达';
+        const err = new Error(msg);
+        err.code = error?.name === 'AbortError' ? 'server_timeout' : 'server_unreachable';
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+      const text = await res.text().catch(() => '');
+      let parsed = {};
+      try {
+        parsed = text ? JSON.parse(text) : {};
+      } catch {
+        const err = new Error(`控制端返回了非 JSON 响应 (${res.status})`);
+        err.status = res.status;
+        throw err;
+      }
+      if (!res.ok || parsed?.ok === false) {
+        const err = new Error(parsed?.message || managedAuthClient.formatAuthError(parsed?.code) || `请求失败 (${res.status})`);
+        err.status = res.status;
+        err.code = parsed?.code;
+        throw err;
+      }
+      return parsed;
+    }
+    case 'admin-export-client-config': {
+      const cleanUrl = editionConfig.validControlServerUrl(data?.controlServerUrl);
+      if (!cleanUrl) throw new Error('控制端地址格式无效');
+      const result = await dialog.showSaveDialog(win, {
+        defaultPath: 'managed-client-config.json',
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (result.canceled) return { canceled: true };
+      await fs.writeFile(result.filePath, JSON.stringify({
+        controlServerUrl: cleanUrl,
+        lockServerUrl: Boolean(data?.lockServerUrl),
+      }, null, 2) + '\n', 'utf8');
+      return { canceled: false, file_path: result.filePath };
+    }
     case 'browser-view-ready': return acceptTargetWebviewReady(data);
     case 'capability-inventory': {
       if(data!==undefined&&data!==null)throw new Error('源码组件清单不接受参数');
@@ -3195,9 +4145,41 @@ async function action(event, kind, data) {
       const workspaceId=data?.workspace_id ?? null;
       if(workspaceId!==null&&!readWorkspaces().some(item=>item.id===workspaceId))
         throw new Error('workspace_not_found');
-      return conversationStore.create(workspaceId,data?.turns);
+      const created = await conversationStore.create(workspaceId,data?.turns);
+      if (created?.state === 'created' && created.id && process.env.BBA_DISABLE_READABLE_TRANSCRIPTS !== '1') {
+        void (async () => {
+          const rec = await conversationStore.load(created.id);
+          if (rec?.state !== 'available') return;
+          const ws = rec.workspace_id ? readWorkspaces().find(item => item.id === rec.workspace_id) : null;
+          const root = defaultReadableRoot(app.getPath('userData'));
+          await syncSingleReadableTranscript(root, {
+            id: rec.id, kind: 'conversation', workspace_id: rec.workspace_id,
+            workspace_path: ws?.path || null, created_at: rec.created_at,
+            updated_at: rec.updated_at, turns: rec.turns,
+          });
+          await rebuildReadableIndex(root);
+        })().catch(() => {});
+      }
+      return created;
     }
-    case 'conversation-save': return conversationStore.update(data?.id,data?.turns);
+    case 'conversation-save': {
+      const saved = await conversationStore.update(data?.id,data?.turns);
+      if (saved?.state === 'saved' && saved.id && process.env.BBA_DISABLE_READABLE_TRANSCRIPTS !== '1') {
+        void (async () => {
+          const rec = await conversationStore.load(saved.id);
+          if (rec?.state !== 'available') return;
+          const ws = rec.workspace_id ? readWorkspaces().find(item => item.id === rec.workspace_id) : null;
+          const root = defaultReadableRoot(app.getPath('userData'));
+          await syncSingleReadableTranscript(root, {
+            id: rec.id, kind: 'conversation', workspace_id: rec.workspace_id,
+            workspace_path: ws?.path || null, created_at: rec.created_at,
+            updated_at: rec.updated_at, turns: rec.turns,
+          });
+          await rebuildReadableIndex(root);
+        })().catch(() => {});
+      }
+      return saved;
+    }
     case 'conversation-delete': {
       // Permanent. Archive is a sidebar flag; this removes the encrypted file.
       //
@@ -3207,7 +4189,15 @@ async function action(event, kind, data) {
       // comes back `deleted`, so this stays a pure store operation.
       const id=String(data?.id||'');
       if(!id)throw new Error('conversation_id_required');
-      return conversationStore.remove(id);
+      const removed = await conversationStore.remove(id);
+      if ((removed?.state === 'deleted' || removed?.state === 'missing') && process.env.BBA_DISABLE_READABLE_TRANSCRIPTS !== '1') {
+        void (async () => {
+          const root = defaultReadableRoot(app.getPath('userData'));
+          await removeReadableRecord(root, 'conversation', id);
+          await rebuildReadableIndex(root);
+        })().catch(() => {});
+      }
+      return removed;
     }
     case 'task-chat-history-load': {
       // The compact UI sends { task_id }; the legacy renderer sent the bare id string.
@@ -3229,13 +4219,146 @@ async function action(event, kind, data) {
       const task=activeTask?.id===taskId?activeTask:await taskClient.get(taskId);
       validateTaskRecord(task);
       const payload=data.turns??data.messages;
-      return taskChatHistoryStore.save(taskId,payload);
+      const saved = await taskChatHistoryStore.save(taskId,payload);
+      if (saved?.state === 'saved' && process.env.BBA_DISABLE_READABLE_TRANSCRIPTS !== '1') {
+        void (async () => {
+          const root = defaultReadableRoot(app.getPath('userData'));
+          await syncSingleReadableTranscript(root, {
+            id: taskId, kind: 'task',
+            title: task?.target_origin || task?.target_url || `任务 ${taskId.slice(0, 8)}`,
+            target_url: task?.target_url || null,
+            updated_at: Date.now(), turns: Array.isArray(payload) ? payload : [],
+          });
+          await rebuildReadableIndex(root);
+        })().catch(() => {});
+      }
+      return saved;
     }
     case 'task-chat-history-clear': {
       const taskId=taskClient.id(taskIdFrom(data)).slice(1);
       const task=activeTask?.id===taskId?activeTask:await taskClient.get(taskId);
       validateTaskRecord(task);
-      return taskChatHistoryStore.clear(taskId);
+      const cleared = await taskChatHistoryStore.clear(taskId);
+      if (cleared?.cleared && process.env.BBA_DISABLE_READABLE_TRANSCRIPTS !== '1') {
+        void (async () => {
+          const root = defaultReadableRoot(app.getPath('userData'));
+          await removeReadableRecord(root, 'task', taskId);
+          await rebuildReadableIndex(root);
+        })().catch(() => {});
+      }
+      return cleared;
+    }
+    case 'readable-transcripts-sync': {
+      const summary = await syncAllReadableTranscripts({
+        userDataDir: app.getPath('userData'),
+        conversationStore,
+        taskChatHistoryStore,
+        readWorkspaces,
+      });
+      return { ok: true, ...summary };
+    }
+    case 'readable-transcripts-open': {
+      const { shell } = require('electron');
+      const summary = await syncAllReadableTranscripts({
+        userDataDir: app.getPath('userData'),
+        conversationStore,
+        taskChatHistoryStore,
+        readWorkspaces,
+      });
+      await fs.mkdir(summary.dir, { recursive: true });
+      const errMsg = await shell.openPath(summary.dir);
+      return { ok: !errMsg, error: errMsg || null, ...summary };
+    }
+    case 'conversation-export': {
+      const { dialog, clipboard, shell } = require('electron');
+      const kind = data?.kind === 'task' ? 'task' : 'conversation';
+      const id = String(data?.id || '').trim();
+      const format = data?.format === 'json' ? 'json' : 'md';
+      const mode = ['copy', 'save', 'file'].includes(data?.mode) ? data.mode : 'copy';
+      let turns = Array.isArray(data?.turns) ? data.turns : [];
+      let title = typeof data?.title === 'string' ? data.title.trim() : '';
+      let workspaceId = data?.workspace_id || null;
+      let workspacePath = data?.workspace_path || null;
+      let targetUrl = data?.target_url || null;
+      let createdAt = Date.now();
+      let updatedAt = createdAt;
+
+      if (id) {
+        if (kind === 'task') {
+          const rec = await taskChatHistoryStore.load(id);
+          if (rec?.state === 'available' && (!turns.length || turns.length <= rec.turns.length)) {
+            turns = rec.turns;
+          }
+          if (activeTask?.id === id) {
+            targetUrl = targetUrl || activeTask.target_url || null;
+            title = title || activeTask.target_origin || activeTask.target_url || '';
+          }
+        } else {
+          const rec = await conversationStore.load(id);
+          if (rec?.state === 'available') {
+            if (!turns.length || turns.length <= rec.turns.length) turns = rec.turns;
+            workspaceId = workspaceId || rec.workspace_id || null;
+            createdAt = rec.created_at || createdAt;
+            updatedAt = rec.updated_at || updatedAt;
+          }
+        }
+      }
+      if (!turns.length) throw new Error('当前对话为空，暂无可导出的内容');
+      if (workspaceId && !workspacePath) {
+        workspacePath = readWorkspaces().find(item => item.id === workspaceId)?.path || null;
+      }
+
+      const entry = {
+        id: id || null,
+        kind,
+        title,
+        workspace_id: workspaceId,
+        workspace_path: workspacePath,
+        target_url: targetUrl,
+        created_at: createdAt,
+        updated_at: updatedAt,
+        turns,
+      };
+      const markdown = formatConversationMarkdown(entry);
+      const outputText = format === 'json' ? JSON.stringify(entry, null, 2) + '\n' : markdown;
+
+      let filePath = null;
+      const root = defaultReadableRoot(app.getPath('userData'));
+      if (id) {
+        const synced = await syncSingleReadableTranscript(root, entry);
+        await rebuildReadableIndex(root);
+        filePath = format === 'json' ? synced.json_path : synced.md_path;
+      }
+
+      if (mode === 'copy') {
+        clipboard.writeText(outputText);
+        recordManagedActivity('client_report_exported', { target: targetUrl || id, detail: `导出对话 (${format}, copy)` });
+        return { ok: true, mode, format, copied: true, file_path: filePath, dir: root, markdown };
+      }
+      if (mode === 'file') {
+        if (!filePath) {
+          const tempName = `transcript-${Date.now()}.${format}`;
+          filePath = path.join(root, tempName);
+          await fs.mkdir(root, { recursive: true });
+          await fs.writeFile(filePath, outputText, 'utf8');
+        }
+        shell.showItemInFolder(filePath);
+        recordManagedActivity('client_report_exported', { target: targetUrl || id, detail: `导出对话文件 (${format})` });
+        return { ok: true, mode, format, file_path: filePath, dir: root };
+      }
+      const slug = (title || id || 'conversation').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-').slice(0, 48).trim() || 'conversation';
+      const picked = await dialog.showSaveDialog(win, {
+        defaultPath: `${slug}.${format}`,
+        filters: format === 'json'
+          ? [{ name: 'JSON', extensions: ['json'] }]
+          : [{ name: 'Markdown', extensions: ['md'] }, { name: 'JSON', extensions: ['json'] }],
+      });
+      if (picked.canceled || !picked.filePath) return { ok: false, canceled: true, dir: root };
+      const chosenFormat = picked.filePath.toLowerCase().endsWith('.json') ? 'json' : 'md';
+      const chosenContent = chosenFormat === 'json' ? JSON.stringify(entry, null, 2) + '\n' : markdown;
+      await fs.writeFile(picked.filePath, chosenContent, 'utf8');
+      recordManagedActivity('client_report_exported', { target: targetUrl || id, detail: `导出对话 (${chosenFormat})` });
+      return { ok: true, mode, format: chosenFormat, file_path: picked.filePath, dir: root };
     }
     case 'task-create': {
       const request=typeof data==='string'?{url:data,lane_mode:'website_only'}:data;
@@ -3252,6 +4375,7 @@ async function action(event, kind, data) {
         return activeTask;
       }
       if(typeof request.url!=='string')throw new Error('目标 URL 格式无效');
+      enforceManagedTargetScope(request.url, 'task-create');
       let url,scopeContract=null;
       try { url=targetURL(request.url); }
       catch {
@@ -3271,6 +4395,7 @@ async function action(event, kind, data) {
       if (paused) throw new Error('请先恢复浏览器再创建任务');
       if(sourceAnalysisBusy)throw new Error('当前页面分析结束后再切换任务');
       const task = await taskClient.create(url.href,scopeContract,lane);
+      recordManagedActivity('client_task_created', { target: url.href, taskId: task?.id, detail: `创建调查任务 (${lane})` });
       await bindTask(task);
       browserVisible=true;view.setVisible(true);
       // Creating a task and loading its page are two different things, and only the first
@@ -3469,7 +4594,7 @@ async function action(event, kind, data) {
       if(contextResetting||workspaceStartInProgress||taskBindingsInProgress||dshStarting)
         throw new Error('conversation_context_busy');
       if(paused||controller||sourceAnalysisBusy||activeBrowserExecution||activeBrowserHttpExecution||isInterruptedTask(activeTask?.status)||
-          manualHttpReplay.isBusy(activeTask?.id))throw new Error('conversation_context_busy');
+          getManualHttpReplay().isBusy(activeTask?.id))throw new Error('conversation_context_busy');
       const originalTaskId=activeTask?.id||null;
       contextResetting=true;
       try {
@@ -3758,7 +4883,7 @@ async function action(event, kind, data) {
       await currentTaskPageOrigin(view.webContents,origin);
       if(String(row.method).toUpperCase()!=='POST'||!Number.isInteger(row.status)||row.status<100||row.status>599)
         return {request_id:requestId,fields:[]};
-      return {request_id:requestId,fields:manualHttpReplay.postFormFields(taskId,requestId)};
+      return {request_id:requestId,fields:getManualHttpReplay().postFormFields(taskId,requestId)};
     }
     case 'http-replay': {
       if(paused||!activeTask||activeTask.status!=='created')
@@ -3773,7 +4898,7 @@ async function action(event, kind, data) {
       const row=rows.find(item=>String(item.id)===String(data?.request_id));
       if(!row)throw new Error('所选 HTTP 请求已过期；请从当前历史重新选择');
       await currentTaskPageOrigin(view.webContents,origin);
-      const replay=await manualHttpReplay.run({command:data,task:activeTask,row,
+      const replay=await getManualHttpReplay().run({command:data,task:activeTask,row,
         pageUrl:view.webContents.getURL(),session:targetSession,paused});
       let persistence='not_saved';
       if(replay.observation&&activeTask?.id===taskId&&activeTask.status==='created'&&!paused){
@@ -3783,7 +4908,7 @@ async function action(event, kind, data) {
       }else if(replay.observation&&activeTask?.id!==taskId){
         persistence='task_changed';
       }
-      if(persistence!=='saved'&&data?.mode==='baseline')manualHttpReplay.clearBaselines(taskId,String(data.request_id));
+      if(persistence!=='saved'&&data?.mode==='baseline')getManualHttpReplay().clearBaselines(taskId,String(data.request_id));
       return {...replay.public,persistence};
     }
     case 'navigate-safe-link': {
@@ -4003,6 +5128,7 @@ async function action(event, kind, data) {
       if(frozenContents)freezePermitOnce=true;
       setTimeout(()=>{freezePermitOnce=false;},1500);
       const url = new URL(/^https?:\/\//i.test(String(data).trim()) ? String(data).trim() : `http://${String(data).trim()}`);
+      enforceManagedTargetScope(url.href, 'navigate');
       paused = false;
       scope = url.origin;
       // The Chromium session attaches asynchronously, so a click right after launch used to reach a
@@ -4024,6 +5150,7 @@ async function action(event, kind, data) {
         if(!/-3\b|ERR_ABORTED/.test(String(error?.message||error)))throw error;
       }
       if(activeTask)await rememberBrowserPage(activeTask,url.href);
+      recordManagedActivity('client_browser_navigate', { target: url.href, taskId: activeTask?.id, detail: '侧边浏览器导航' });
       log(activeTask&&taskWebScope(activeTask)?'已打开当前任务授权的网站 origin':'已打开授权本地目标');
       return { url: url.href,task_id:activeTask?.id||null };
     }
@@ -4271,6 +5398,41 @@ async function action(event, kind, data) {
       if(!workspace.targets.includes(origin))workspace.targets.push(origin);
       writeWorkspaces(list);
       return {workspace};
+    }
+    case 'workspace-update': {
+      const wsId=String((data&&data.id)||'').trim();
+      if(!wsId)throw new Error('缺少工作区');
+      const list=readWorkspaces();
+      const workspace=list.find(w=>w.id===wsId);
+      if(!workspace)throw new Error('工作区不存在');
+      if(data&&Object.prototype.hasOwnProperty.call(data,'name')){
+        const name=String(data.name||'').trim().slice(0,80);
+        if(!name)throw new Error('项目名称不能为空');
+        workspace.name=name;
+      }
+      if(data&&Array.isArray(data.targets)){
+        const nextTargets=[];
+        for(const raw of data.targets){
+          const text=String(raw||'').trim();
+          if(!text)continue;
+          let parsed;
+          try{parsed=new URL(text);}catch{throw new Error('目标地址无效');}
+          if(!['http:','https:'].includes(parsed.protocol))throw new Error('目标地址仅支持 HTTP/HTTPS');
+          if(!nextTargets.includes(parsed.origin))nextTargets.push(parsed.origin);
+        }
+        workspace.targets=nextTargets;
+      }
+      writeWorkspaces(list);
+      return {workspace};
+    }
+    case 'workspace-delete': {
+      const wsId=String((data&&data.id)||'').trim();
+      if(!wsId)throw new Error('缺少工作区');
+      const list=readWorkspaces();
+      const next=list.filter(w=>w.id!==wsId);
+      if(next.length===list.length)return {deleted:false,missing:true,id:wsId};
+      writeWorkspaces(next);
+      return {deleted:true,id:wsId};
     }
     case 'workspace-choose': {
       const picked=await require('electron').dialog.showOpenDialog(win,{
@@ -4983,8 +6145,36 @@ async function action(event, kind, data) {
       // panel-bridge builds the scope and calls one module. It returns {ok:false, refused}
       // for a policy refusal rather than throwing, so the panel can tell "the gate said no"
       // apart from "the app broke".
+      const target = extractTargetFromParams(data?.params);
+      if (target) enforceManagedTargetScope(target, `pentest:${data?.method || ''}`);
+      recordManagedActivity('client_pentest_action', { target, detail: `渗透请求: ${String(data?.method || '')}` });
       const bridge = requireExternalBridge('pentest', 'panel-bridge.cjs');
-      return bridge.dispatch(String(data && data.method || ''), (data && data.params) || {});
+      const reqParams = Object.assign({}, (data && data.params) || {});
+      if (appEdition === 'managed' && managedSession) {
+        const pn = managedPolicy.normalizeProbeNodePolicy(managedSession.policy?.probe_node || {});
+        if (pn.enabled) {
+          const chosen = managedPolicy.selectProbeNode(pn, reqParams.probe_tag || '');
+          if (chosen.url && (pn.allow_client_override === false || !reqParams.probe_url)) {
+            reqParams.probe_url = chosen.url;
+          }
+          if (chosen.token && (pn.allow_client_override === false || reqParams.probe_token === undefined)) {
+            reqParams.probe_token = chosen.token;
+          }
+          if (pn.shared_oob_domain && !reqParams.shared_oob_domain) {
+            reqParams.shared_oob_domain = pn.shared_oob_domain;
+          }
+        }
+        if (Array.isArray(managedTeamIntel.suppressions) && managedTeamIntel.suppressions.length && !reqParams.suppression_rules) {
+          reqParams.suppression_rules = managedTeamIntel.suppressions;
+        }
+        if (managedSession.serverUrl && managedSession.token) {
+          reqParams.flywheel_opts = Object.assign({}, reqParams.flywheel_opts || {}, {
+            control_url: managedSession.serverUrl,
+            control_token: managedSession.token,
+          });
+        }
+      }
+      return bridge.dispatch(String(data && data.method || ''), reqParams);
     }
     case 'logic-request': {
       // The logic panel's single entry point.
@@ -4999,7 +6189,10 @@ async function action(event, kind, data) {
       //
       // It returns {ok:false, refused} for a policy refusal rather than throwing, so the
       // panel can tell "the gate said no" apart from "the app broke".
-      const logicBridge = requireExternalBridge('logic', 'logic-panel-bridge.cjs');
+      const target = extractTargetFromParams(data?.params);
+      if (target) enforceManagedTargetScope(target, `logic:${data?.method || ''}`);
+      recordManagedActivity('client_logic_action', { target, detail: `逻辑检测: ${String(data?.method || '')}` });
+      const logicBridge = loadPipeBridge('logic', 'logic-panel-bridge.cjs', 'logic_service');
       return logicBridge.dispatch(String(data && data.method || ''), (data && data.params) || {});
     }
     case 'pen-test-request': {
@@ -5020,7 +6213,10 @@ async function action(event, kind, data) {
       // arbitrary payloads aimed at arbitrary targets. Adding `/api/pen-test/` to the
       // whitelist would hand the plugin that whole surface. This case admits four named
       // actions instead, and the bridge validates every field itself.
-      const penTestBridge = requireExternalBridge('pentest', 'pen-test-panel-bridge.cjs');
+      const target = extractTargetFromParams(data?.params);
+      if (target) enforceManagedTargetScope(target, `pen-test:${data?.method || ''}`);
+      recordManagedActivity('client_pentest_action', { target, detail: `应用层测试: ${String(data?.method || '')}` });
+      const penTestBridge = loadPipeBridge('pentest', 'pen-test-panel-bridge.cjs', 'pen_test_service');
       return penTestBridge.dispatch(String(data && data.method || ''), (data && data.params) || {});
     }
     case 'drive-page-probe': {
@@ -5112,7 +6308,7 @@ async function action(event, kind, data) {
         properties: ['openFile', 'multiSelections'],
         filters: [
           { name: '全部支持的文件（图片/代码/文档）', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'json', 'js', 'ts', 'jsx', 'tsx', 'py', 'html', 'htm', 'css', 'xml', 'yaml', 'yml', 'log', 'csv', 'sql', 'sh', 'ps1', 'java', 'go', 'rs', 'c', 'cpp', 'php', 'pdf'] },
-          { name: '图片（Qwen3.8 多模态排查）', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] },
+          { name: '图片（RJ_Model 多模态排查）', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] },
           { name: '所有文件', extensions: ['*'] },
         ],
       });
@@ -5271,10 +6467,18 @@ async function action(event, kind, data) {
       if (!images.length) return { ok: false, error: 'no_images' };
       const userText = String(data?.prompt || '请帮我排查图片里的关键信息、界面异常或潜在安全问题。').slice(0, 2000);
       const savedMain = await modelConnection.read().catch(() => null);
-      const rawUrl = String(data?.cerebellum_base_url || process.env.BBA_CEREBELLUM_BASE_URL || 'http://112.111.7.91:7980/qwen3_8/v1').trim().replace(/\/+$/, '');
-      const validUrl = modelConnection.validBaseUrl(rawUrl) || 'http://112.111.7.91:7980/qwen3_8/v1';
-      let model = String(data?.cerebellum_model || process.env.BBA_CEREBELLUM_MODEL || 'qwen38-27b').trim();
-      const apiKey = (await modelConnection.readSecret(validUrl).catch(() => ''))
+      const managedMm = appEdition === 'managed' ? resolveManagedModelConfig(managedSession) : null;
+      const managedCereUrl = managedMm?.cerebellum_base_url || managedMm?.base_url || '';
+      const rawUrl = String(
+        managedCereUrl || data?.cerebellum_base_url || process.env.BBA_CEREBELLUM_BASE_URL || 'http://112.111.7.91:7980/RJ_Model/v1',
+      ).trim().replace(/\/+$/, '');
+      const validUrl = modelConnection.validBaseUrl(rawUrl) || 'http://112.111.7.91:7980/RJ_Model/v1';
+      const rawCerebellumModel = String(
+        (managedMm && (managedMm.cerebellum_model || managedMm.model)) || data?.cerebellum_model || process.env.BBA_CEREBELLUM_MODEL || 'RJ_Model',
+      ).trim();
+      let model = (rawCerebellumModel === 'pg588' || rawCerebellumModel === 'pg384' || rawCerebellumModel === 'qwen38-27b') ? 'RJ_Model' : rawCerebellumModel;
+      const apiKey = (managedMm && (managedMm.cerebellum_api_key || managedMm.api_key))
+        || (await modelConnection.readSecret(validUrl).catch(() => ''))
         || savedMain?.apiKey
         || process.env.BBA_CEREBELLUM_API_KEY
         || process.env.BBA_DEEPSEEK_API_KEY
@@ -5299,7 +6503,7 @@ async function action(event, kind, data) {
           max_tokens: 900,
           chat_template_kwargs: { enable_thinking: false },
           messages: [
-            { role: 'system', content: '你是 Blackbox Analyze 的多模态视觉排查小脑（Qwen3.8）。请用简洁清晰的大白话中文输出图片识别与安全排查结果，便于主大脑 DeepSeek 结合上下文继续分析。' },
+            { role: 'system', content: '你是 Blackbox Analyze 的多模态视觉排查小脑（RJ_Model）。请用简洁清晰的大白话中文输出图片识别与安全排查结果，便于主大脑 DeepSeek 结合上下文继续分析。' },
             { role: 'user', content: contentParts },
           ],
         }),
@@ -5369,6 +6573,16 @@ async function action(event, kind, data) {
     // build (or by an earlier session) lives in the Windows Credential Manager, so
     // report that instead of leaving the app disconnected on every start.
     case 'model-connection': {
+      const managedMm = appEdition === 'managed' ? resolveManagedModelConfig(managedSession) : null;
+      if (managedMm) {
+        return {
+          saved: true,
+          managed: true,
+          proxy_mode: managedMm.proxy_mode,
+          baseUrl: managedMm.base_url,
+          model: managedMm.model,
+        };
+      }
       if(smokeContextReset||smokeRealConversation)return { saved:false, baseUrl:null, model:'' };
       const saved = await modelConnection.listSavedConnections();
       const baseUrl = saved[0] || null;
@@ -5379,6 +6593,36 @@ async function action(event, kind, data) {
         model = await modelConnection.probeFirstModel(baseUrl, secret || '');
       } catch { /* report the URL without a model rather than failing the launch */ }
       return { saved: true, baseUrl, model };
+    }
+    case 'dsh-provider-models': {
+      const baseUrl = modelConnection.validBaseUrl(data?.base_url);
+      if (!baseUrl) throw new Error('model_probe_parameters_invalid');
+      const explicitKey = typeof data?.api_key === 'string' ? data.api_key.trim() : '';
+      const storedKey = explicitKey ? '' : (await modelConnection.readSecret(baseUrl).catch(() => null) || '');
+      const managedMm = appEdition === 'managed' ? resolveManagedModelConfig(managedSession) : null;
+      const managedKey = (managedMm && managedMm.base_url === baseUrl) ? (managedMm.api_key || '') : '';
+      const envKey = process.env.BBA_DEEPSEEK_API_KEY || process.env.BBA_LOCAL_API_KEY || '';
+      const apiKey = explicitKey || storedKey || managedKey || envKey;
+      const models = await modelConnection.listModels(baseUrl, apiKey);
+      return { baseUrl, models };
+    }
+    case 'credential-status': {
+      const baseUrl = modelConnection.validBaseUrl(data?.base_url ?? data?.baseUrl);
+      if (!baseUrl) return { saved: false, supported: true };
+      const saved = await modelConnection.hasSecret(baseUrl);
+      return { saved, supported: true };
+    }
+    case 'credential-save': {
+      const baseUrl = modelConnection.validBaseUrl(data?.base_url ?? data?.baseUrl);
+      if (!baseUrl) throw new Error('base_url_invalid');
+      await modelConnection.saveSecret(baseUrl, data?.secret);
+      return { saved: true };
+    }
+    case 'credential-delete': {
+      const baseUrl = modelConnection.validBaseUrl(data?.base_url ?? data?.baseUrl);
+      if (!baseUrl) throw new Error('base_url_invalid');
+      await modelConnection.deleteSecret(baseUrl);
+      return { deleted: true };
     }
     case 'agent-core': {
       const selected=String(process.env.BBA_AGENT_CORE||'builtin').toLowerCase();
@@ -5407,12 +6651,23 @@ async function action(event, kind, data) {
       if(dshBridge)throw new Error('dsh_already_started');
       const workspace = require('./workspace-selection.cjs').resolveWorkspace(
         data?.workspace_id, readWorkspaces(), agentWorkspace());
+      const managedMm = appEdition === 'managed' ? resolveManagedModelConfig(managedSession) : null;
+      if (appEdition === 'managed' && !managedMm && managedSession?.permissions?.custom_model === false && (data?.base_url || data?.baseUrl)) {
+        throw managedPermissionError();
+      }
       // Compact UI: use the connection the operator already saved (URL + key in the
-      // Windows Credential Manager) instead of the profile's loopback placeholder.
+      // Windows Credential Manager / safeStorage cache) instead of the profile's loopback placeholder.
       // Skipped when a patch/profile is given explicitly or BBA_DSH_PROFILE is set.
       let saved=null;
-      if(process.env.BBA_SIMPLE_UI!=='0'&&typeof data?.patch!=='string'&&!process.env.BBA_DSH_PROFILE&&!process.env.BBA_DSH_MODEL){
-        // Resolving the saved connection shells out to cmdkey and PowerShell. Doing that
+      if(managedMm&&managedMm.base_url&&managedMm.model&&typeof modelConnection!=='undefined'){
+        saved = await modelConnection.resolveConnection({
+          base_url: managedMm.base_url,
+          model: managedMm.model,
+          api_key: managedMm.api_key || '',
+        });
+        if(saved&&!saved.patch)throw new Error(saved.error||'model_not_resolved');
+      } else if(process.env.BBA_SIMPLE_UI!=='0'&&typeof data?.patch!=='string'&&!process.env.BBA_DSH_PROFILE&&!process.env.BBA_DSH_MODEL&&typeof modelConnection!=='undefined'){
+        // Resolving the saved connection shells out to cmdkey and PowerShell when uncached. Doing that
         // on every reconnect is both slow and a way to wedge the IPC channel, so the
         // result is cached for the life of the process and reused verbatim.
         if(!savedConnectionCache){
@@ -5425,6 +6680,9 @@ async function action(event, kind, data) {
         }
         saved = savedConnectionCache;
         if(saved&&!saved.patch)throw new Error(saved.error||'model_not_resolved');
+      }
+      if(data?.prewarm&&!saved&&!process.env.BBA_DSH_PROFILE&&!process.env.BBA_DSH_MODEL){
+        return { ready: false, skipped: 'no_saved_model' };
       }
       console.error('[dsh-start] saved resolved, model=', saved?saved.model:'(none)');
       const resolvedModel=saved?saved.model:await resolveDshModel(data?.model);
@@ -5479,6 +6737,7 @@ async function action(event, kind, data) {
             target_origin: activeTask?.target_origin || null }; },
           'drive-page-probe': async params=>{
             if(contextResetting)throw new Error('conversation_context_busy');
+            checkManagedFeaturePermission('drive-page-probe');
             const id=String(params.task_id||activeTask?.id||'');
             if(!id)throw new Error('no_task');
             // Straight to the implementation: this caller has no Electron event, and the
@@ -5495,20 +6754,91 @@ async function action(event, kind, data) {
           // panel-bridge so the scope gate stays the only place a grant is issued.
           'pentest-request': async params=>{
             if(contextResetting)throw new Error('conversation_context_busy');
+            checkManagedFeaturePermission('pentest-request');
+            const target = extractTargetFromParams(params?.params);
+            if (target) enforceManagedTargetScope(target, `kernel:pentest:${params?.method || ''}`);
+            recordManagedActivity('client_pentest_action', { target, detail: `内核渗透工具: ${String(params?.method || '')}` });
             const bridge=requireExternalBridge('pentest', 'panel-bridge.cjs');
             return bridge.dispatch(String(params.method||''), params.params||{});
           },
           'logic-request': async params=>{
             if(contextResetting)throw new Error('conversation_context_busy');
+            checkManagedFeaturePermission('logic-request');
+            const target = extractTargetFromParams(params?.params);
+            if (target) enforceManagedTargetScope(target, `kernel:logic:${params?.method || ''}`);
+            recordManagedActivity('client_logic_action', { target, detail: `内核逻辑检测: ${String(params?.method || '')}` });
             // Same bridge the panel uses. The model reaches the logic lab through this
             // handler; without it the plugin's tool would answer `Unsupported action`
             // while the panel worked -- the exact split that made the pentest tools
             // invisible for three rounds.
-            const logicBridge=requireExternalBridge('logic', 'logic-panel-bridge.cjs');
+            const logicBridge=loadPipeBridge('logic', 'logic-panel-bridge.cjs', 'logic_service');
             return logicBridge.dispatch(String(params.method||''), params.params||{});
+          },
+          'pen-test-request': async params=>{
+            if(contextResetting)throw new Error('conversation_context_busy');
+            checkManagedFeaturePermission('pen-test-request');
+            const target = extractTargetFromParams(params?.params);
+            if (target) enforceManagedTargetScope(target, `kernel:pen-test:${params?.method || ''}`);
+            recordManagedActivity('client_pentest_action', { target, detail: `内核应用层测试: ${String(params?.method || '')}` });
+            const penTestBridge=loadPipeBridge('pentest', 'pen-test-panel-bridge.cjs', 'pen_test_service');
+            return penTestBridge.dispatch(String(params.method||''), params.params||{});
+          },
+          'record-finding': async params=>{
+            if(contextResetting)throw new Error('conversation_context_busy');
+            const taskId=String(params?.task_id||activeTask?.id||'').trim();
+            const finding={
+              finding_id:require('node:crypto').randomUUID(),
+              task_id:taskId||null,
+              title:String(params?.title||'').trim().slice(0,140),
+              severity:String(params?.severity||'high').trim().toLowerCase().slice(0,20),
+              vuln_class:String(params?.vuln_class||'').trim().slice(0,80),
+              target_url:String(params?.target_url||'').trim().slice(0,300),
+              endpoint:String(params?.endpoint||'').trim().slice(0,200),
+              method:String(params?.method||'').trim().toUpperCase().slice(0,16),
+              payload:String(params?.payload||'').slice(0,600),
+              expected_behavior:String(params?.expected_behavior||'').slice(0,400),
+              observed_behavior:String(params?.observed_behavior||'').slice(0,600),
+              negative_control:String(params?.negative_control||'').slice(0,400),
+              plain_summary:String(params?.plain_summary||'').slice(0,400),
+              source_tool:String(params?.source_tool||'bba_record_finding').slice(0,64),
+              recorded_at:new Date().toISOString(),
+            };
+            if(!finding.title||!finding.observed_behavior)throw new Error('invalid_finding');
+            let persistedToLedger=false;
+            if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId)){
+              try{
+                await taskClient.request('POST', `/${taskId}/probe-evidence`, {
+                  track:'site_exploitability',
+                  half:'black_box',
+                  observation:{
+                    method:finding.source_tool||'verified_probe',
+                    effect_observed:true,
+                    negative_clean:Boolean(finding.negative_control),
+                    negative_control:finding.negative_control
+                      ? { summary:finding.negative_control }
+                      : { note:'not_applicable_or_unprovided' },
+                    path_value:finding.payload||finding.endpoint||finding.title,
+                    page_path:finding.endpoint||finding.target_url||null,
+                    finding_title:finding.title,
+                    severity:finding.severity,
+                    vuln_class:finding.vuln_class,
+                    plain_summary:finding.plain_summary,
+                  },
+                });
+                persistedToLedger=true;
+              }catch{/* non-fatal if task service unavailable or task not website_only */}
+            }
+            try{ win?.webContents?.send('workbench-event',{type:'dsh',event:{type:'bba-finding',finding}}); }catch{}
+            recordManagedActivity('client_finding_recorded', {
+              target: finding.target_url || finding.endpoint,
+              taskId: finding.task_id,
+              detail: `[${finding.severity}] ${finding.title}`,
+            });
+            return { ok:true, finding_id:finding.finding_id, task_id:finding.task_id, persisted_to_ledger:persistedToLedger };
           },
           'eval-in-page': async params=>{
             if(contextResetting)throw new Error('conversation_context_busy');
+            checkManagedFeaturePermission('eval-in-page');
             // Read-only evaluation in the task page. Static source cannot settle every
             // question -- on sspai.com the open one was whether `$linkTo` was the exported
             // `linkTo` or a router wrapper, and the registration point was in no bundle we
@@ -5517,7 +6847,8 @@ async function action(event, kind, data) {
             // This is a read of state the page already holds. The mutating shapes are
             // refused here as well as in the plugin: a guard against drift, not a sandbox.
             if(!view?.webContents||view.webContents.isDestroyed?.())throw new Error('调查浏览器不可用');
-            if(!activeTask)throw new Error('no_task');
+            const currentUrl=String(view.webContents.getURL?.()||'').trim();
+            if(!/^https?:\/\//i.test(currentUrl))throw new Error('no_page_loaded');
             const expression=String(params.expression||'').trim();
             if(!expression)throw new Error('empty_expression');
             if(expression.length>4000)throw new Error('expression_too_long');
@@ -5580,104 +6911,66 @@ async function action(event, kind, data) {
             }
           },
           'export-pdf-report': async params=>{
+            checkManagedFeaturePermission('export-pdf-report');
             const fs = require('node:fs');
             const path = require('node:path');
-            const title = String(params?.title || '安全调查报告').trim().slice(0, 120);
+            const title = String(params?.title || '榕基漏洞扫描系统(系统扫描)报表').trim().slice(0, 120);
             const target = String(params?.target || '').trim().slice(0, 200);
             const markdown = String(params?.markdown || params?.content || '').slice(0, 120000);
-            if (!markdown.trim()) throw new Error('report_content_empty');
+            if (!markdown.trim() && !params?.report_data) throw new Error('report_content_empty');
             const reportsDir = path.join(app.getPath('documents'), 'BlackboxAnalyze-Reports');
             fs.mkdirSync(reportsDir, { recursive: true });
             const rawName = String(params?.filename || title).replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_').slice(0, 64) || 'security_report';
             const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-            const fileName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}_${stamp}.pdf`;
+            const baseName = rawName.replace(/\.(pdf|html?)$/i, '');
+            const fileName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${baseName}_${stamp}.pdf`;
+            const htmlFileName = fileName.replace(/\.pdf$/i, '.html');
             const outPath = path.join(reportsDir, fileName);
-            const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-            const mdToHtml = src => {
-              const lines = src.replace(/\r\n?/g, '\n').split('\n');
-              const out = [];
-              let i = 0;
-              const inline = t => esc(t)
-                .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-                .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-              while (i < lines.length) {
-                const line = lines[i];
-                if (/^\s*```/.test(line)) {
-                  const buf = []; i += 1;
-                  while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i += 1; }
-                  i += 1;
-                  out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`);
-                  continue;
-                }
-                if (line.includes('|') && i + 1 < lines.length && /^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(lines[i + 1])) {
-                  const split = r => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-                  const heads = split(line); i += 2;
-                  let tbl = '<table><thead><tr>' + heads.map(h => `<th>${inline(h)}</th>`).join('') + '</tr></thead><tbody>';
-                  while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
-                    const cells = split(lines[i]);
-                    tbl += '<tr>' + heads.map((_, idx) => `<td>${inline(cells[idx] || '')}</td>`).join('') + '</tr>';
-                    i += 1;
-                  }
-                  tbl += '</tbody></table>';
-                  out.push(tbl);
-                  continue;
-                }
-                const h = /^\s*(#{1,4})\s+(.*)$/.exec(line);
-                if (h) { const lvl = Math.min(h[1].length + 1, 4); out.push(`<h${lvl}>${inline(h[2])}</h${lvl}>`); i += 1; continue; }
-                if (/^\s*[-*+]\s+/.test(line)) {
-                  const items = [];
-                  while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) { items.push(`<li>${inline(lines[i].replace(/^\s*[-*+]\s+/, ''))}</li>`); i += 1; }
-                  out.push(`<ul>${items.join('')}</ul>`); continue;
-                }
-                if (/^\s*\d+[.)]\s+/.test(line)) {
-                  const items = [];
-                  while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) { items.push(`<li>${inline(lines[i].replace(/^\s*\d+[.)]\s+/, ''))}</li>`); i += 1; }
-                  out.push(`<ol>${items.join('')}</ol>`); continue;
-                }
-                if (!line.trim()) { i += 1; continue; }
-                out.push(`<p>${inline(line)}</p>`); i += 1;
-              }
-              return out.join('\n');
-            };
-            const htmlDoc = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
-              @page { size: A4; margin: 18mm 16mm; }
-              body { font-family: "Microsoft YaHei", "Segoe UI", sans-serif; color: #0f172a; font-size: 13px; line-height: 1.7; margin: 0; }
-              .cover { border-bottom: 2px solid #2563eb; padding-bottom: 12px; margin-bottom: 18px; }
-              .cover h1 { margin: 0 0 6px; font-size: 22px; color: #0f172a; }
-              .meta { font-size: 12px; color: #64748b; }
-              h2 { font-size: 16px; color: #1e293b; border-left: 3px solid #2563eb; padding-left: 8px; margin: 18px 0 8px; }
-              h3 { font-size: 14px; color: #1e293b; margin: 14px 0 6px; }
-              p { margin: 6px 0; }
-              ul, ol { margin: 6px 0 10px; padding-left: 20px; }
-              li { margin: 3px 0; }
-              code { background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 4px; padding: 1px 4px; font-family: Consolas, monospace; font-size: 12px; }
-              pre { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px; white-space: pre-wrap; word-break: break-all; }
-              pre code { border: 0; background: none; padding: 0; }
-              table { width: 100%; border-collapse: collapse; margin: 10px 0 14px; font-size: 12px; }
-              th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
-              th { background: #f1f5f9; font-weight: 600; }
-            </style></head><body>
-              <div class="cover"><h1>${esc(title)}</h1><div class="meta">${target ? `目标站点：${esc(target)} · ` : ''}生成时间：${new Date().toLocaleString('zh-CN')} · Blackbox Analyze</div></div>
-              ${mdToHtml(markdown)}
-            </body></html>`;
+            const htmlPath = path.join(reportsDir, htmlFileName);
+            const operator = managedSession?.user?.display_name || managedSession?.user?.username || '安全工程师';
+            const rongjiReport = getRongjiReport();
+            const model = rongjiReport.parseMarkdownToRongjiModel({
+              title,
+              target,
+              markdown,
+              operator,
+              generatedAt: new Date(),
+              reportData: params?.report_data || null,
+            });
+            const htmlDoc = typeof params?.html === 'string' && params.html.trim()
+              ? params.html
+              : rongjiReport.buildRongjiReportHtml(model);
+            fs.writeFileSync(htmlPath, htmlDoc, 'utf8');
             const pdfWin = new BrowserWindow({ show: false, width: 900, height: 1200, webPreferences: { javascript: false, sandbox: true } });
             try {
-              await pdfWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(htmlDoc));
-              const buf = await pdfWin.webContents.printToPDF({ printBackground: true, pageSize: 'A4' });
+              const dataUrl = 'data:text/html;charset=utf-8;base64,' + Buffer.from(htmlDoc, 'utf8').toString('base64');
+              await pdfWin.loadURL(dataUrl);
+              const buf = await pdfWin.webContents.printToPDF(rongjiReport.PDF_PRINT_OPTIONS);
               fs.writeFileSync(outPath, buf);
-              return { ok: true, path: outPath, filename: fileName, bytes: buf.length };
+              recordManagedActivity('client_report_exported', { target, detail: `生成 PDF 报告: ${fileName}` });
+              return {
+                ok: true,
+                path: outPath,
+                html_path: htmlPath,
+                filename: fileName,
+                html_filename: htmlFileName,
+                bytes: buf.length,
+                html_bytes: Buffer.byteLength(htmlDoc, 'utf8'),
+              };
             } finally {
               if (!pdfWin.isDestroyed()) pdfWin.destroy();
             }
           },
           'browser-open': async params => {
+            checkManagedFeaturePermission('browser-open');
             const rawUrl = String(params?.url || '').trim();
             if (!/^https?:\/\//i.test(rawUrl)) throw new Error('invalid_url');
+            enforceManagedTargetScope(rawUrl, 'kernel:browser-open');
             const parsedUrl = new URL(rawUrl);
-            if (!view?.webContents || view.webContents.isDestroyed?.()) throw new Error('调查浏览器不可用');
-            // Always update scope & unpause so DeepSeek can freely open any target URL in the side browser.
+            // Always open the side browser pane & ensure an isolated webview exists even in unbound chat sessions.
             scope = parsedUrl.origin;
             paused = false;
+            browserVisible = true;
             if (frozenContents) {
               freezePermitOnce = true;
               setTimeout(() => { freezePermitOnce = false; }, 2000);
@@ -5685,8 +6978,12 @@ async function action(event, kind, data) {
             if (win?.webContents && !win.webContents.isDestroyed?.()) {
               await win.webContents.executeJavaScript("window.dispatchEvent(new CustomEvent('bba-open-browser-panel'))").catch(() => {});
             }
-            await new Promise(r => setTimeout(r, 240));
-            browserVisible = true;
+            await new Promise(r => setTimeout(r, 220));
+            if (!view?.webContents || view.webContents.isDestroyed?.()) {
+              await attachTarget(activeTask?.id || null, { targetOrigin: parsedUrl.origin });
+              await new Promise(r => setTimeout(r, 220));
+            }
+            if (!view?.webContents || view.webContents.isDestroyed?.()) throw new Error('调查浏览器不可用');
             try { view.setVisible(true); } catch {}
             try {
               await view.webContents.loadURL(parsedUrl.href);
@@ -5696,10 +6993,16 @@ async function action(event, kind, data) {
             await new Promise(r => setTimeout(r, 450));
             const title = await view.webContents.executeJavaScript('String(document.title || "")').catch(() => '');
             const currentUrl = view.webContents.getURL();
+            if (!browserTaskId && currentUrl && /^https?:\/\//i.test(currentUrl)) {
+              try { scope = new URL(currentUrl).origin; } catch {}
+            }
+            recordManagedActivity('client_browser_navigate', { target: currentUrl || parsedUrl.href, detail: '内核打开侧边浏览器' });
             return { ok: true, url: currentUrl || parsedUrl.href, title };
           },
-          'browser-inspect': async () => {
+          'browser-inspect': async (params = {}) => {
+            checkManagedFeaturePermission('browser-inspect');
             if (!view?.webContents || view.webContents.isDestroyed?.()) throw new Error('调查浏览器不可用');
+            const includeResources = params?.include_resources === true;
             const script = `(() => {
               const vis = el => {
                 if (!el) return false;
@@ -5734,12 +7037,61 @@ async function action(event, kind, data) {
                   value: String(el.value || '').slice(0, 120),
                   selector: cssPath(el),
                 }));
+              const forms = [...document.querySelectorAll('form')].slice(0, 10).map((f, i) => ({
+                index: i,
+                id: f.id || '',
+                action: f.getAttribute('action') || '',
+                method: (f.getAttribute('method') || 'GET').toUpperCase(),
+                selector: cssPath(f),
+              }));
               const text = String(document.body?.innerText || '').replace(/\\n{3,}/g, '\\n\\n').slice(0, 2800);
-              return { url: location.href, title: document.title || '', buttons, inputs, text_excerpt: text };
+              const out = { url: location.href, title: document.title || '', forms, buttons, inputs, text_excerpt: text };
+              if (${includeResources ? 'true' : 'false'}) {
+                const seen = new Set();
+                const pushScript = (raw) => {
+                  try {
+                    const resolved = new URL(String(raw || ''), location.href);
+                    if ((resolved.protocol === 'http:' || resolved.protocol === 'https:') && !seen.has(resolved.href)) {
+                      seen.add(resolved.href);
+                    }
+                  } catch {}
+                };
+                for (const s of document.scripts || []) {
+                  if (s && s.src) pushScript(s.src);
+                }
+                try {
+                  for (const r of performance.getEntriesByType('resource') || []) {
+                    if (!r || !r.name) continue;
+                    if (r.initiatorType === 'script' || /\\.m?js(?:$|\\?)/i.test(r.name)) {
+                      pushScript(r.name);
+                    }
+                  }
+                } catch {}
+                out.loaded_scripts = [...seen].slice(0, 40);
+              }
+              return out;
             })()`;
-            return await view.webContents.executeJavaScript(script, true);
+            const inspected = await view.webContents.executeJavaScript(script, true);
+            if (params?.include_session === true && params?.target_url && inspected?.url) {
+              try {
+                const reqUrl = new URL(String(params.target_url));
+                const curUrl = new URL(String(inspected.url));
+                if (reqUrl.origin === curUrl.origin && view.webContents.session?.cookies?.get) {
+                  const cookies = await view.webContents.session.cookies.get({ url: reqUrl.href });
+                  if (Array.isArray(cookies) && cookies.length) {
+                    const header = cookies
+                      .filter(c => c && c.name && !/[\r\n]/.test(String(c.name)) && !/[\r\n]/.test(String(c.value ?? '')))
+                      .map(c => `${c.name}=${c.value}`)
+                      .join('; ');
+                    if (header) inspected.cookie_header = header;
+                  }
+                }
+              } catch {}
+            }
+            return inspected;
           },
           'browser-click': async params => {
+            checkManagedFeaturePermission('browser-click');
             if (!view?.webContents || view.webContents.isDestroyed?.()) throw new Error('调查浏览器不可用');
             const selector = String(params?.selector || '').trim();
             const text = String(params?.text || '').trim();
@@ -5830,6 +7182,10 @@ async function action(event, kind, data) {
               return { clicked: true, label: (target.innerText || target.value || target.id || target.tagName).trim().slice(0, 80) };
             })()`, true);
             await new Promise(r => setTimeout(r, 450));
+            for (let w = 0; w < 12; w += 1) {
+              if (!view?.webContents?.isLoading?.()) break;
+              await new Promise(r => setTimeout(r, 200));
+            }
             const after = await view.webContents.executeJavaScript(`(() => ({
               url: location.href,
               title: document.title || '',
@@ -5838,58 +7194,90 @@ async function action(event, kind, data) {
             return { ...clicked, ...after };
           },
           'browser-fill': async params => {
+            checkManagedFeaturePermission('browser-fill');
             if (!view?.webContents || view.webContents.isDestroyed?.()) throw new Error('调查浏览器不可用');
             const selector = String(params?.selector || '').trim();
             const placeholder = String(params?.placeholder || '').trim();
             const value = String(params?.value ?? '');
             if (!selector && !placeholder) throw new Error('selector_or_placeholder_required');
-            const payload = JSON.stringify({ selector, placeholder, value });
-            return await view.webContents.executeJavaScript(`(async () => {
-              const p = ${payload};
-              const sleep = ms => new Promise(r => setTimeout(r, ms));
-              let el = null;
-              if (p.selector) { try { el = document.querySelector(p.selector); } catch {} }
-              if (!el && p.placeholder) {
-                el = [...document.querySelectorAll('input, textarea, select')].find(i => (i.getAttribute('placeholder') || '').includes(p.placeholder));
-              }
-              if (!el) return { filled: false, error: 'input_not_found' };
-              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              await sleep(160);
-              let c = document.getElementById('__bba_ai_cursor__');
-              if (!c) {
-                c = document.createElement('div');
-                c.id = '__bba_ai_cursor__';
-                c.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;transition:transform 0.38s cubic-bezier(0.22,1,0.36,1),opacity 0.22s ease;transform:translate3d(40px,40px,0);display:flex;align-items:flex-start;gap:4px;filter:drop-shadow(0 3px 8px rgba(15,23,42,0.28));';
-                c.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" style="flex:none;transition:transform 0.12s ease"><path d="M4 2.5L19.5 11.2L12.6 13.1L9.2 19.8L4 2.5Z" fill="#111827" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/></svg><span style="margin-top:14px;padding:2px 7px;border-radius:999px;background:#111827;color:#ffffff;font:600 11px/1.3 system-ui,-apple-system,sans-serif;letter-spacing:0.01em;white-space:nowrap;border:1px solid rgba(255,255,255,0.25);">DeepSeek</span>';
-                document.documentElement.appendChild(c);
-                const hideOnUserInteract = () => { if (!window.__bbaCursorActive) c.style.opacity = '0'; };
-                window.addEventListener('scroll', hideOnUserInteract, { passive: true, capture: true });
-                window.addEventListener('wheel', hideOnUserInteract, { passive: true });
-                window.addEventListener('pointermove', hideOnUserInteract, { passive: true });
-              }
-              if (window.__bbaCursorHideTimer) clearTimeout(window.__bbaCursorHideTimer);
-              window.__bbaCursorActive = true;
-              const rect = el.getBoundingClientRect();
-              const cx = Math.max(8, Math.min(window.innerWidth - 8, rect.left + rect.width / 2));
-              const cy = Math.max(8, Math.min(window.innerHeight - 8, rect.top + rect.height / 2));
-              c.style.opacity = '1';
-              c.style.transform = 'translate3d(' + Math.round(cx) + 'px,' + Math.round(cy) + 'px,0)';
-              const prevOutline = el.style.outline;
-              el.style.outline = '2px solid #111827';
-              await sleep(360);
-              el.focus();
-              el.value = p.value;
-              el.dispatchEvent(new Event('input', { bubbles: true }));
-              el.dispatchEvent(new Event('change', { bubbles: true }));
-              window.__bbaCursorActive = false;
-              window.__bbaCursorHideTimer = setTimeout(() => {
-                if (!window.__bbaCursorActive) c.style.opacity = '0';
-              }, 1800);
-              setTimeout(() => { el.style.outline = prevOutline; }, 400);
-              return { filled: true, value: String(el.value || '').slice(0, 120) };
-            })()`, true);
+
+            // `mode` decides how the value gets in. `insert` (default) and `keystrokes` both go
+            // through CDP, so the events are trusted and a framework sees them. `dom` is the old
+            // el.value assignment, kept only for a page where CDP is unavailable -- it fails
+            // silently on a controlled input, which is why it is no longer the default.
+            const mode = ['insert', 'keystrokes', 'dom'].includes(String(params?.mode || ''))
+              ? String(params.mode) : 'insert';
+
+            const cdpFill = getCdpFill();
+            const locate = await view.webContents.executeJavaScript(
+              cdpFill.buildLocateScript({ selector, placeholder }), true);
+            if (!locate || locate.status !== 'ready') {
+              return { filled: false, error: locate?.status || 'input_not_found', mode };
+            }
+
+            const target = { selector, placeholder, expected: value };
+
+            if (mode === 'dom') {
+              // The legacy path, unchanged in behaviour so an existing caller that depends on it
+              // still works. It is reported as unverified because it cannot be verified: the DOM
+              // value is not evidence that the page accepted anything.
+              const result = await view.webContents.executeJavaScript(`(() => {
+                const sel = ${JSON.stringify(selector)};
+                const ph = ${JSON.stringify(placeholder)};
+                const clean = v => String(v || '').replace(/\\s+/g, ' ').trim();
+                let el = null;
+                if (sel) { try { el = document.querySelector(sel); } catch (e) {} }
+                if (!el && ph) {
+                  el = [...document.querySelectorAll('input, textarea, select')]
+                    .find(node => clean(node.getAttribute('placeholder')).includes(ph));
+                }
+                if (!el) return { filled: false, error: 'input_not_found' };
+                el.focus();
+                el.value = ${JSON.stringify(value)};
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return { filled: true, dom_value_set: true };
+              })()`, true);
+              return { ...result, mode: 'dom', verified: false,
+                note: 'DOM 赋值不产生可信事件；受控组件会静默失败，结果未经验证' };
+            }
+
+            // Real input. The field is already focused by the locate script.
+            const before = await view.webContents.executeJavaScript(
+              cdpFill.buildVerifyScript(target), true).catch(() => null);
+
+            const fill = await withMcpBrowserDebugger(view.webContents, debug =>
+              cdpFill.fillFocusedField(debug, value, {
+                mode,
+                minDelayMs: Number(params?.min_delay_ms) || undefined,
+                maxDelayMs: Number(params?.max_delay_ms) || undefined,
+                seed: Number(params?.seed) || undefined,
+              }));
+
+            if (!fill.ok) {
+              return { filled: false, error: fill.reason, detail: fill.detail, mode };
+            }
+
+            // A framework revert only shows up on the next render, so the read-back waits.
+            await new Promise(resolve => setTimeout(resolve, cdpFill.VERIFY_SETTLE_MS));
+            const after = await view.webContents.executeJavaScript(
+              cdpFill.buildVerifyScript(target), true).catch(() => null);
+
+            const verdict = cdpFill.interpretVerification(before, after, value);
+            return {
+              filled: verdict.ok,
+              mode,
+              verified: verdict.ok,
+              chars: fill.chars,
+              elapsed_ms: fill.elapsedMs,
+              is_password: Boolean(locate.is_password),
+              // The value itself is never echoed back for a password field.
+              value: locate.is_password ? null : (after?.value ?? null),
+              ...(verdict.ok ? {} : { error: verdict.reason, detail: verdict.detail }),
+            };
           },
           'browser-screenshot': async () => {
+            checkManagedFeaturePermission('browser-screenshot');
             if (!view?.webContents || view.webContents.isDestroyed?.()) throw new Error('调查浏览器不可用');
             const url = String(view.webContents.getURL() || '').trim();
             const title = await view.webContents.executeJavaScript('String(document.title || "")').catch(() => '');
@@ -5913,6 +7301,7 @@ async function action(event, kind, data) {
           },
           'drive-xss-probe': async params=>{
             if(contextResetting)throw new Error('conversation_context_busy');
+            checkManagedFeaturePermission('drive-xss-probe');
             const id=String(params.task_id||activeTask?.id||'');
             if(!id)throw new Error('no_task');
             // `mcpInternalEvent()` is the same synthetic sender the MCP path uses: this
@@ -5941,14 +7330,22 @@ async function action(event, kind, data) {
         const profilesRoot=path.join(require('node:os').homedir(),'.dsh','profiles');
         const pluginSource=app.isPackaged?path.join(process.resourcesPath,'bba-plugin'):
           path.resolve(__dirname,'..','dsh-plugin-bba');
+        const approvalPluginSource=app.isPackaged?path.join(process.resourcesPath,'approval-bridge-plugin'):
+          path.resolve(__dirname,'..','dsh-plugin-approval-bridge');
         runtimeProfile=require('./dsh-managed-profile.cjs')
-          .stageManagedProfile(profilesRoot,runtimeProfile,pluginSource).profile;
+          .stageManagedProfile(profilesRoot,runtimeProfile,pluginSource,{approvalPluginSource}).profile;
       }
       const profileDir=path.join(require('node:os').homedir(),'.dsh','profiles',runtimeProfile);
       const bindingContract=require('./dsh-plugin-contract.cjs').inspectBindingPlugin(profileDir).state;
-      const cerebellumUrl = modelConnection.validBaseUrl(data?.cerebellum_base_url);
-      const cerebellumModel = typeof data?.cerebellum_model === 'string' && data.cerebellum_model.trim().length > 0 && data.cerebellum_model.trim().length <= 200 ? data.cerebellum_model.trim() : '';
-      const cerebellumKey = (cerebellumUrl ? await modelConnection.readSecret(cerebellumUrl) : '')
+      const cerebellumUrl = (managedMm && managedMm.cerebellum_base_url)
+        ? modelConnection.validBaseUrl(managedMm.cerebellum_base_url)
+        : (typeof modelConnection !== 'undefined' ? modelConnection.validBaseUrl(data?.cerebellum_base_url) : '');
+      const cerebellumModel = (managedMm && managedMm.cerebellum_model)
+        ? String(managedMm.cerebellum_model).trim()
+        : (typeof data?.cerebellum_model === 'string' && data.cerebellum_model.trim().length > 0 && data.cerebellum_model.trim().length <= 200 ? data.cerebellum_model.trim() : '');
+      const cerebellumKey = (managedMm && managedMm.cerebellum_api_key ? String(managedMm.cerebellum_api_key).trim() : '')
+        || (cerebellumUrl && saved?.baseUrl && cerebellumUrl === saved.baseUrl ? saved?.apiKey : '')
+        || (cerebellumUrl && typeof modelConnection !== 'undefined' ? await modelConnection.readSecret(cerebellumUrl) : '')
         || saved?.apiKey
         || process.env.BBA_CEREBELLUM_API_KEY
         || process.env.BBA_DEEPSEEK_API_KEY
@@ -5976,9 +7373,9 @@ async function action(event, kind, data) {
           ...(cerebellumModel ? { BBA_CEREBELLUM_MODEL: cerebellumModel } : {}),
           ...(cerebellumKey ? { BBA_CEREBELLUM_API_KEY: cerebellumKey } : {}),
           // Exported MCP servers config & active SSH execution target for kernel tools.
-          BBA_MCP_CONFIG_PATH: getCustomizationsStore().exportedMcpFile,
+          ...(typeof getCustomizationsStore === 'function' ? { BBA_MCP_CONFIG_PATH: getCustomizationsStore().exportedMcpFile } : {}),
           DSH_WEB_FETCH_PROVIDER: process.env.DSH_WEB_FETCH_PROVIDER || 'bba-http-fetch',
-          ...(getSshManager().getActiveEnvironment().mode === 'ssh' && getSshManager().getActiveEnvironment().alias
+          ...(typeof getSshManager === 'function' && getSshManager().getActiveEnvironment().mode === 'ssh' && getSshManager().getActiveEnvironment().alias
             ? {
                 BBA_SSH_ACTIVE_HOST: getSshManager().getActiveEnvironment().alias,
                 ...(getSshManager().getActiveEnvironment().remoteDir
@@ -5986,12 +7383,15 @@ async function action(event, kind, data) {
                   : {}),
               }
             : {}),
+          // Managed policy probe cluster, shared OOB & team suppression rules.
+          ...resolveManagedProbeEnv(),
           // Where the kernel can reach this window's control channel, and the secret that
           // proves the request came from the kernel we started.
           ...kernelBridge.env(),
         },
       });
       let bridgeExited=false;
+      let bridgeStderrTail='';
       bridge.onEvent(event=>{
         if(event?.type==='bridge/exit'){
           bridgeExited=true;
@@ -6000,7 +7400,9 @@ async function action(event, kind, data) {
         // The plugin announces its command service on stderr. Reading it here is how the
         // desktop learns where the host commands live.
         if(event&&event.type==='bridge/stderr'){
-          const announcement=readCommandServiceAnnouncement(event.text||event.data||event.line||'');
+          const line=String(event.text||event.data||event.line||'');
+          bridgeStderrTail=(bridgeStderrTail+line).slice(-800);
+          const announcement=readCommandServiceAnnouncement(line);
           if(announcement)dshCommandService=announcement;
         }
         // Keep facts that explain a silent failure (stderr text, exit, or non-completed turn/end).
@@ -6017,7 +7419,7 @@ async function action(event, kind, data) {
         const ready = await Promise.race([
           bridge.start(),
           new Promise((_, reject) => setTimeout(
-            () => reject(new Error('dsh_start_timeout')), 30000)),
+            () => reject(new Error('dsh_start_timeout')), 90000)),
         ]);
         if(bridgeExited)throw new Error('dsh_exited_during_start');
         console.error('[dsh-start] start() returned');
@@ -6027,7 +7429,7 @@ async function action(event, kind, data) {
         watchApprovalBridge();
         let contextWindow = null;
         try {
-          const base = modelConnection.validBaseUrl(saved?.baseUrl || data?.base_url || '');
+          const base = typeof modelConnection !== 'undefined' ? modelConnection.validBaseUrl(saved?.baseUrl || data?.base_url || '') : '';
           if (base) {
             const key = saved?.apiKey || process.env.BBA_DEEPSEEK_API_KEY || process.env.BBA_LOCAL_API_KEY || '';
             const r = await fetch(`${base.replace(/\/+$/, '')}/models`, {
@@ -6050,6 +7452,17 @@ async function action(event, kind, data) {
       }catch(error){
         dshBridge=null;
         dshWorkspace=null;
+        const errMsg = String(error?.message || error || 'dsh_start_failed').slice(0, 300);
+        if (!data?.prewarm) {
+          dshLastError = bridgeStderrTail ? `${errMsg} | ${bridgeStderrTail.trim().slice(-240)}` : errMsg;
+          try {
+            require('node:fs').writeFileSync(
+              require('node:path').join(app.getPath('userData'), 'dsh-last-error.log'),
+              `[${new Date().toISOString()}] ${dshLastError}\n`,
+              'utf8'
+            );
+          } catch { /* ignore log write errors */ }
+        }
         // A close that hangs would keep this handler (and every later IPC call) blocked,
         // so the cleanup is bounded too.
         const failedClose = Promise.resolve().then(()=>bridge.close());
@@ -6077,7 +7490,9 @@ async function action(event, kind, data) {
       // (A0_source_inventory, sink_guard, bba_explain_crossing) at people who
       // asked a plain question. Prefix every turn with the role this product
       // actually has, so the answer is written for the person.
-      const runtimeCtx = getCustomizationsStore().buildRuntimeContextBlock(getSshManager().getActiveEnvironment());
+      const runtimeCtx = typeof getCustomizationsStore === 'function' && typeof getSshManager === 'function'
+        ? getCustomizationsStore().buildRuntimeContextBlock(getSshManager().getActiveEnvironment())
+        : '';
       const brief = runtimeCtx ? `${INVESTIGATOR_BRIEF}\n\n${runtimeCtx}` : INVESTIGATOR_BRIEF;
       return dshBridge.prompt(sessionId,`${brief}\n\n${String(data?.text||'')}`);
     }
@@ -6096,7 +7511,9 @@ async function action(event, kind, data) {
         if(result?.state!=='no_session')return result;
       }
       // Fall back to regular session prompt queue if the plugin command service or agent is not active yet.
-      const runtimeCtx = getCustomizationsStore().buildRuntimeContextBlock(getSshManager().getActiveEnvironment());
+      const runtimeCtx = typeof getCustomizationsStore === 'function' && typeof getSshManager === 'function'
+        ? getCustomizationsStore().buildRuntimeContextBlock(getSshManager().getActiveEnvironment())
+        : '';
       const brief = runtimeCtx ? `${INVESTIGATOR_BRIEF}\n\n${runtimeCtx}` : INVESTIGATOR_BRIEF;
       const res=await dshBridge.prompt(sessionId,`${brief}\n\n${text}`);
       return { ...(res&&typeof res==='object'?res:{}), delivered:true, mode:'followup', fallback:'session_prompt' };
@@ -6110,6 +7527,24 @@ async function action(event, kind, data) {
       const action=data?.action==='steer'?'steer':'remove';
       if(!dshCommandService)return { state:'unavailable', ok:false, reason:'command_service_unavailable' };
       return callCommandService('/agent/queue',{session_id:sessionId,item_id:itemId,action});
+    }
+    case 'dsh-cancel': {
+      const sessionId=typeof data?.session_id==='string'?data.session_id:'';
+      if(!dshBridge)return { stopped:false, cancelled:false, reason:'dsh_not_started' };
+      if(dshCommandService&&sessionId){
+        try{
+          const res=await callCommandService('/agent/cancel',{session_id:sessionId},3000);
+          if(res?.cancelled)return { stopped:true, cancelled:true, method:'agent_cancel', was_active:Boolean(res.was_active) };
+        }catch{ /* fall through to process teardown if command service fails */ }
+      }
+      if(dshStarting)return { stopped:false, cancelled:false, reason:'dsh_start_in_progress' };
+      const bridge=dshBridge;dshBridge=null;
+      dshWorkspace=null;
+      dshBindingContract='unavailable';
+      const closing=Promise.resolve().then(()=>bridge.close());
+      dshClosing=closing;
+      closing.then(()=>{if(dshClosing===closing)dshClosing=null;},()=>{});
+      return { stopped:true, cancelled:true, method:'process_stop', restarted:true };
     }
     case 'dsh-approval': {
       const requestId=data?.request_id;
@@ -6166,7 +7601,8 @@ async function action(event, kind, data) {
     case 'dsh-state': {
       // Authoritative liveness: the renderer cannot see the child process, so ask the owner.
       return {running: Boolean(dshBridge), starting:dshStarting, pid: dshBridge?.pid ?? null,
-        workspace_id:dshBridge?dshWorkspace?.id??null:null, workspace_path:dshBridge?dshWorkspace?.path??null:null};
+        workspace_id:dshBridge?dshWorkspace?.id??null:null, workspace_path:dshBridge?dshWorkspace?.path??null:null,
+        last_error: typeof dshLastError === 'string' ? dshLastError : ''};
     }
     // Frameless window: the renderer owns the title bar, so it needs these three.
     case 'window-minimize': { win.minimize(); return true; }
@@ -6174,7 +7610,14 @@ async function action(event, kind, data) {
       if (win.isMaximized()) win.unmaximize(); else win.maximize();
       return { maximized: win.isMaximized() };
     }
-    case 'window-close': { hideToTray(); return { hidden: true }; }
+    case 'window-close': {
+      if (appEdition === 'admin' || (appEdition === 'managed' && !managedSession)) {
+        app.quit();
+        return { closed: true };
+      }
+      hideToTray();
+      return { hidden: true };
+    }
     case 'log-ring': {
       // The renderer cannot see main-process console output; this exposes the bounded
       // ring so a stuck start can be diagnosed without attaching a debugger.
@@ -6255,6 +7698,36 @@ async function action(event, kind, data) {
     case 'custom-prompt-save': {
       return getCustomizationsStore().saveCustomPrompt(data || {});
     }
+    case 'update-status': {
+      return updater ? updater.snapshot() : {
+        supported: false, phase: 'disabled', current_version: app.getVersion(),
+        available_version: '', progress_percent: null, error: 'updater_not_started',
+      };
+    }
+    case 'update-check': {
+      if (!updater) return { supported: false, phase: 'disabled', error: 'updater_not_started' };
+      return await updater.check({ manual: true });
+    }
+    case 'update-install': {
+      if (!updater) return { ok: false, error: 'updater_not_started' };
+      return updater.installNow();
+    }
+    case 'probe-config-get': {
+      return readProbeConfigFile();
+    }
+    case 'probe-config-save': {
+      return saveProbeConfigFile({
+        probe_url: data?.probe_url ?? data?.probeUrl,
+        probe_token: data?.probe_token ?? data?.probeToken,
+        shared_oob_domain: data?.shared_oob_domain ?? data?.sharedOobDomain,
+      });
+    }
+    case 'probe-test': {
+      return testProbeEndpoint({
+        probe_url: data?.probe_url ?? data?.probeUrl,
+        probe_token: data?.probe_token ?? data?.probeToken,
+      });
+    }
     case 'ssh-hosts-list': {
       return getSshManager().listHosts();
     }
@@ -6294,6 +7767,7 @@ async function action(event, kind, data) {
       });
     }
     case 'ssh-exec': {
+      recordManagedActivity('client_ssh_exec', { target: data?.alias || data?.host_id, detail: `SSH 远程执行: ${String(data?.command || '').slice(0, 120)}` });
       return getSshManager().execRemote({
         hostId: data?.host_id ?? data?.hostId,
         alias: data?.alias,
@@ -6301,6 +7775,7 @@ async function action(event, kind, data) {
       });
     }
     case 'ssh-open-terminal': {
+      recordManagedActivity('client_ssh_exec', { target: data?.alias || data?.host_id, detail: '打开交互式 SSH 终端' });
       return getSshManager().openInteractiveTerminal({
         hostId: data?.host_id ?? data?.hostId,
         alias: data?.alias,
@@ -6342,10 +7817,13 @@ async function action(event, kind, data) {
     case 'export': {
       const { dialog } = require('electron');
       const result = await dialog.showSaveDialog(win, { defaultPath: 'blackbox-investigation.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
-      if (!result.canceled) await fs.writeFile(result.filePath, JSON.stringify({ schema: 'bba-desktop-observation-v1', scope,
-        requests: rows.map(publicNetworkRecord),
-        browser_interception: browserInterception?.getState().history || [],
-        findings: [], model_evaluation: 'not_evaluated' }, null, 2));
+      if (!result.canceled) {
+        await fs.writeFile(result.filePath, JSON.stringify({ schema: 'bba-desktop-observation-v1', scope,
+          requests: rows.map(publicNetworkRecord),
+          browser_interception: browserInterception?.getState().history || [],
+          findings: [], model_evaluation: 'not_evaluated' }, null, 2));
+        recordManagedActivity('client_report_exported', { target: scope, detail: '导出观测抓包 JSON' });
+      }
       return !result.canceled;
     }
     case 'task-report-export': {
@@ -6358,8 +7836,18 @@ async function action(event, kind, data) {
         ? { showSaveDialog: async () => ({ canceled: false, filePath: path.join(evidenceDir,
           taskId === smokeExistingReportTaskId ? `task-evidence-existing-${taskId.slice(0, 8)}.md` : `task-evidence-report.${reportExtension}`) }) }
         : dialog;
-      return saveTaskReport({ taskClient, taskId, dialog: reportDialog, owner: win,
+      const exportRes = await getTaskReportExport().saveTaskReport({ taskClient, taskId, dialog: reportDialog, owner: win,
         renderPdf: renderReportPdf });
+      if (exportRes && !exportRes.canceled) {
+        recordManagedActivity('client_report_exported', { taskId, detail: `导出任务报告 (${reportExtension})` });
+      }
+      return exportRes;
+    }
+    case 'rlhf-open-studio': {
+      if (appEdition !== 'personal') {
+        throw new Error('RLHF 训练工作台仅在个人版中可用');
+      }
+      return await openRlhfStudioWindow(win);
     }
     default: throw new Error('Unsupported action');
   }
@@ -6391,13 +7879,7 @@ async function renderReportPdf(html) {
     const dataUrl = 'data:text/html;charset=utf-8;base64,' +
       Buffer.from(html, 'utf8').toString('base64');
     await renderer.loadURL(dataUrl);
-    return await renderer.webContents.printToPDF({
-      printBackground: true,
-      // A4 at 96dpi; the report's own `@media print` block drops the page chrome.
-      pageSize: { width: 8.27, height: 11.69 },
-      margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 },
-      preferCSSPageSize: false,
-    });
+    return await renderer.webContents.printToPDF(getRongjiReport().PDF_PRINT_OPTIONS);
   } finally {
     try { renderer.destroy(); } catch { /* already gone */ }
   }
@@ -6554,6 +8036,8 @@ async function mcpFillText({ label, value }) {
     next_step: 'read_page_before_any_follow_up_action', finding_authority: false };
 }
 function startBrowserMcp() {
+  const { BrowserMcpServer } = getBrowserMcp();
+  const { startBrowserMcpBridge } = getBrowserMcpBridge();
   const server = new BrowserMcpServer({
     status: mcpBrowserStatus,
     openLocal: url => action(mcpInternalEvent(), 'navigate', url),
@@ -6589,9 +8073,56 @@ app.whenReady().then(async () => {
     return;
   }
   Menu.setApplicationMenu(null);
+  // Auto-update: managed/admin builds poll the LAN feed and install on quit.
+  // Started here (not at module load) so app.isPackaged and getVersion are real,
+  // and after the menu so a slow feed can never delay the first window.
+  try {
+    const { autoUpdater } = require('electron-updater');
+    updater = autoUpdate.createUpdater({
+      app,
+      autoUpdater,
+      edition: appEdition,
+      feedUrl: autoUpdate.resolveFeedUrl({ baked: process.env.BBA_UPDATE_FEED_BAKED || '' }),
+    });
+    updater.start();
+  } catch (error) {
+    // A broken updater must never stop the app from opening.
+    console.error('[update] init failed:', error && error.message);
+    updater = null;
+  }
   browserSessionStore=new TaskBrowserSessionStore(app.getPath('userData'),safeStorage);
   taskChatHistoryStore=new TaskChatHistoryStore(app.getPath('userData'),safeStorage);
   conversationStore=new ConversationStore(app.getPath('userData'),safeStorage);
+  modelConnection.configureSecretStore({ userDataDir: app.getPath('userData'), safeStorage });
+  if (process.argv.includes('--export-conversations')) {
+    try {
+      const outArg = process.argv.find(a => a.startsWith('--out='))?.slice('--out='.length) || '';
+      const result = await syncAllReadableTranscripts({
+        userDataDir: app.getPath('userData'),
+        readableRoot: outArg ? path.resolve(outArg) : null,
+        conversationStore,
+        taskChatHistoryStore,
+        readWorkspaces,
+      });
+      process.stdout.write(JSON.stringify({ ok: true, ...result }, null, 2) + '\n');
+      app.exit(0);
+    } catch (error) {
+      process.stderr.write(String(error?.message || error) + '\n');
+      app.exit(1);
+    }
+    return;
+  }
+  if (process.env.BBA_DISABLE_READABLE_TRANSCRIPTS !== '1' && appEdition !== 'managed') {
+    setTimeout(() => {
+      void syncAllReadableTranscripts({
+        userDataDir: app.getPath('userData'),
+        conversationStore,
+        taskChatHistoryStore,
+        readWorkspaces,
+      }).catch(() => {});
+    }, 1200);
+  }
+  const startSessionExportAsync = async () => {
   // Auto-export endpoint: the browser extension asks whether this window wants a session
   // for the origin it just opened, and posts one if so. Starting it here means the answer
   // is available as soon as the app is up, with no button anywhere.
@@ -6687,12 +8218,23 @@ app.whenReady().then(async () => {
     console.error('[session-export] failed to start:', String(error?.message || error).slice(0, 160));
     sessionExportEndpoint = null;
   }
+  };
   const hideMcpE2e = mcpBrowser && process.env.BBA_MCP_E2E_HIDDEN === '1';
   // Clamp to the usable screen area. A fixed 1520x980 window on a 1536x816 work
   // area pushed the bottom 164px (where the composer lives) off-screen, and the UI
   // body is overflow:hidden, so the operator could not see or reach the input box.
   const workArea = require('electron').screen.getPrimaryDisplay().workAreaSize;
-  win = new BrowserWindow({ title: 'BlackboxAnalyze', width: Math.min(1520, workArea.width), height: Math.min(980, workArea.height), minWidth: 1100, minHeight: 560, show: (!smoke && !hideMcpE2e)||process.env.BBA_SMOKE_FOREGROUND_CAPTURE==='1', backgroundColor: '#111318', frame: false, titleBarStyle: 'hidden', icon: path.join(__dirname, 'build', 'icon.ico'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } });
+  const windowTitle = appEdition === 'admin'
+    ? 'Blackbox Analyze · 管理版控制端'
+    : (appEdition === 'managed' ? 'Blackbox Analyze · 管理版' : 'BlackboxAnalyze');
+  const shouldShowOnReady = (!smoke && !hideMcpE2e) || process.env.BBA_SMOKE_FOREGROUND_CAPTURE === '1';
+  win = new BrowserWindow({ title: windowTitle, width: Math.min(1520, workArea.width), height: Math.min(980, workArea.height), minWidth: 1100, minHeight: 560, show: false, backgroundColor: '#f5f6f8', frame: false, titleBarStyle: 'hidden', icon: path.join(__dirname, 'build', 'icon.ico'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } });
+  if (shouldShowOnReady) {
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) win.show();
+    });
+  }
+  void startSessionExportAsync();
   win.webContents.on('render-process-gone',(_event,details)=>traceSmokeStartup('main_renderer_gone',details||{}));
   // Renderer console is otherwise invisible: a load-time throw leaves the window painted with static
   // HTML and no explanation anywhere.
@@ -6711,22 +8253,23 @@ app.whenReady().then(async () => {
   win.webContents.setWindowOpenHandler(({ url }) => {
     console.error('[popup] host handler url=' + String(url).slice(0, 120)
       + ' scope=' + String(scope) + ' task=' + String(activeTask?.target_origin));
-    let allowed = false;
-    try {
-      const target = new URL(url);
-      const base = new URL(scope || activeTask?.target_origin || '');
-      const tail = value => value.split('.').slice(-2).join('.');
-      const strip = value => value.replace(/^www\./, '');
-      allowed = (target.protocol === 'https:' || target.protocol === 'http:') &&
-        tail(strip(target.hostname)) === tail(strip(base.hostname));
-    } catch { allowed = false; }
+    const allowed = shouldAllowPopupURL({
+      url,
+      scope: scope || activeTask?.target_origin || '',
+      paused,
+      proxyMode: targetProxyConfigured,
+      hasActiveCommand: Boolean(activeBrowserExecution),
+      allowExternalTargets: ALLOW_EXTERNAL_TARGETS,
+    });
     if (!allowed) {
       log('已阻止站外弹窗：' + String(url).slice(0, 120));
       return { action: 'deny' };
     }
     // Same rule as the webview handler: navigate the task view, never spawn a window.
     // A child window here would have no task partition and would render blank.
-    try { void view?.webContents?.loadURL?.(url); } catch { /* view gone */ }
+    if (/^https?:\/\//i.test(String(url || '').trim())) {
+      try { void view?.webContents?.loadURL?.(url); } catch { /* view gone */ }
+    }
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', e => e.preventDefault());
@@ -6764,41 +8307,86 @@ app.whenReady().then(async () => {
     };
   }
   
-  win.on('closed', () => { controller?.abort();stopTaskEventStream();if (view && !view.webContents.isDestroyed()) view.webContents.close(); });
+  win.on('closed', () => { controller?.abort();stopTaskEventStream();closeTaskPopupWindows();if (view && !view.webContents.isDestroyed()) view.webContents.close(); });
   traceSmokeStartup('window_load_started');
   // BBA_SIMPLE_UI=1 loads the compact workbench UI (the Tauri build's interface)
   // through the Tauri shim. The classic workbench stays the default so nothing
   // regresses for existing flows while the compact layout is being evaluated.
   const simpleUI = process.env.BBA_SIMPLE_UI !== '0';
+  if (appEdition === 'admin') {
+    const adminPrefs = editionConfig.loadAdminServerPreferences(app.getPath('userData'));
+    const listenPort = Number(process.env.BBA_CONTROL_PORT || adminPrefs.port);
+    const listenHost = String(process.env.BBA_CONTROL_HOST || adminPrefs.host || '0.0.0.0');
+    const candidateServer = createManagedControlServer({
+      host: listenHost,
+      port: listenPort,
+      dataDir: process.env.BBA_CONTROL_DATA_DIR || path.join(app.getPath('userData'), 'managed-control-data'),
+      appVersion: app.getVersion(),
+    });
+    try {
+      await candidateServer.start();
+      adminControlServer = candidateServer;
+      adminServerStartupIssue = null;
+    } catch (error) {
+      adminControlServer = null;
+      adminServerStartupIssue = {
+        code: error?.code || 'start_failed',
+        port: listenPort,
+        host: listenHost,
+        message: error?.code === 'EADDRINUSE'
+          ? `本机 ${listenPort} 端口已有控制端服务运行，可直接填写局域网地址连接`
+          : String(error?.message || error),
+      };
+      console.error('[admin-server] startup skipped:', adminServerStartupIssue.message);
+    }
+    await win.loadFile(path.join(__dirname, adminPage));
+    traceSmokeStartup('window_load_finished', { edition: 'admin', simpleUI });
+    return;
+  }
+  if (appEdition === 'managed') {
+    await win.loadFile(path.join(__dirname, loginPage));
+    traceSmokeStartup('window_load_finished', { edition: 'managed_login', simpleUI });
+    return;
+  }
   await win.loadFile(path.join(__dirname, simpleUIPage));
   traceSmokeStartup('window_load_finished', { simpleUI });
+  setTimeout(() => { void prewarmDshKernel(); }, 20);
   // The persisted-task capability smoke is a read-only report UI check. It
   // deliberately loads the real task detail through the task-list IPC path,
   // so it has no reason to attach a BrowserView (which can wait for a hidden
-  // renderer's webview handshake). Production startup remains unchanged.
+  // renderer's webview handshake). Production startup defers BrowserView attach
+  // slightly so kernel prewarm and first interaction never wait on it.
   if(!smokeCapabilityUiTaskReportDom&&!smokeTaskChatHistory&&!smokeJoinedEvidenceUi&&!smokeContextReset&&!smokeRealConversation){
-    if(mcpBrowser&&!hideMcpE2e){
+    const attachInitialBrowserView = async () => {
+      if (!win || win.isDestroyed()) return;
+      const initialBoundsSynced=await win.webContents.executeJavaScript(
+        `(async()=>typeof bounds==='function'?await bounds():false)()`,true).catch(()=>false);
+      traceSmokeStartup('initial_browser_bounds_sync',{synced:initialBoundsSynced===true});
+      traceSmokeStartup('browser_view_attach_started');
+      // The compact UI now carries a real browser slot in its right-hand panel, so the
+      // handshake has somewhere to land. It still degrades honestly: if the page never
+      // answers, attachTarget rejects and the app keeps running without a browser.
+      try {
+        await attachTarget();
+        if (view && !view.webContents.isDestroyed()) view.setVisible(false);
+      } catch (error) {
+        traceSmokeStartup('browser_view_attach_failed', { reason: String(error?.message || error).slice(0, 120) });
+        console.error('[browser] attach failed:', String(error?.message || error).slice(0, 200));
+      }
+      traceSmokeStartup('browser_view_attach_finished');
+    };
+    if (mcpBrowser && !hideMcpE2e) {
       // Packaged builds can finish loadFile before their first visible paint.
       // Present MCP's workbench now so the owned Chromium receives non-zero
       // viewport bounds before any DOM-directed browser action is accepted.
       win.show();win.focus();
       traceSmokeStartup('mcp_workbench_presented',{window_visible:win.isVisible(),window_focused:win.isFocused()});
+      await attachInitialBrowserView();
+    } else if (smoke) {
+      await attachInitialBrowserView();
+    } else {
+      setTimeout(() => { void attachInitialBrowserView(); }, 100);
     }
-    const initialBoundsSynced=await win.webContents.executeJavaScript(
-      `(async()=>typeof bounds==='function'?await bounds():false)()`,true).catch(()=>false);
-    traceSmokeStartup('initial_browser_bounds_sync',{synced:initialBoundsSynced===true});
-    traceSmokeStartup('browser_view_attach_started');
-    // The compact UI now carries a real browser slot in its right-hand panel, so the
-    // handshake has somewhere to land. It still degrades honestly: if the page never
-    // answers, attachTarget rejects and the app keeps running without a browser.
-    try {
-      await attachTarget();
-      view.setVisible(false);
-    } catch (error) {
-      traceSmokeStartup('browser_view_attach_failed', { reason: String(error?.message || error).slice(0, 120) });
-      console.error('[browser] attach failed:', String(error?.message || error).slice(0, 200));
-    }
-    traceSmokeStartup('browser_view_attach_finished');
   }
   if(smokeRealConversation){
     const report={status:'running',mode:'real_dsh_conversation',screenshots_disabled:screenshotDisabled};
@@ -8098,7 +9686,7 @@ app.whenReady().then(async () => {
         // The report is built from the same persisted snapshot the panel read.
         let markdown='';
         try{
-          markdown=buildTaskReportMarkdown(detail.task,detail.report);
+          markdown=getTaskReportExport().buildTaskReportMarkdown(detail.task,detail.report);
         }catch(error){
           report.localization_report_error=String(error?.message||'report_build_failed').slice(0,120);
         }
@@ -9918,7 +11506,7 @@ app.whenReady().then(async () => {
     const smokeTargetOrigin=smokeHttpsInterception?'https://127.0.0.1:19793':'http://127.0.0.1:19793';
     let smokeFixtureTls=null;
     if(smokeHttpsInterception){
-      smokeFixtureTls=await generateLoopbackFixtureServerChain();
+      smokeFixtureTls=await getLoopbackMitmCert().generateLoopbackFixtureServerChain();
       smokeFixtureOrigin=smokeTargetOrigin;
       smokeFixtureUpstreamCa=smokeFixtureTls.caPem;
     }
@@ -12385,20 +13973,157 @@ app.whenReady().then(async () => {
   process.exitCode=1;
   app.exit(1);
 });
-app.on('before-quit',event=>{
-  if(browserMcpBridge&&!browserMcpClosing){
-    event.preventDefault();browserMcpClosing=true;
-    const bridge=browserMcpBridge;browserMcpBridge=null;
-    void bridge.close().catch(()=>{}).finally(()=>app.quit());
+let rlhfServerProc = null;
+let rlhfStudioWindow = null;
+
+async function ensureRlhfBackendRunning() {
+  const healthUrl = 'http://127.0.0.1:8870/api/rlhf/meta';
+  try {
+    const res = await fetch(healthUrl, { signal: AbortSignal.timeout(1200) });
+    if (res.ok) return true;
+  } catch {}
+
+  let stderrTail = '';
+  let exitedCode = null;
+  if (!rlhfServerProc || rlhfServerProc.killed) {
+    const { spawn } = require('node:child_process');
+    const dataDir = app.isPackaged
+      ? path.join(app.getPath('userData'), 'rlhf_platform')
+      : path.join(REPO_ROOT, 'artifacts', 'rlhf_platform');
+    const bootCode =
+      'import os, sys; '
+      + '[sys.path.insert(0, p) for p in reversed([os.getcwd()] + [x for x in os.environ.get("PYTHONPATH", "").split(os.pathsep) if x]) if p and p not in sys.path]; '
+      + 'from app.rlhf_platform import run_server; run_server(8870)';
+    rlhfServerProc = spawn(TASK_PYTHON, ['-c', bootCode], {
+      cwd: REPO_ROOT,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        PYTHONPATH: REPO_ROOT,
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUNBUFFERED: '1',
+        BBA_RLHF_DB_PATH: path.join(dataDir, 'annotations.db'),
+      },
+    });
+    rlhfServerProc.stderr?.on('data', chunk => {
+      stderrTail = (stderrTail + String(chunk)).slice(-800);
+    });
+    rlhfServerProc.on('exit', code => {
+      exitedCode = code;
+      rlhfServerProc = null;
+    });
   }
-  stopTaskEventStream();stopInterruptedRecoveryWatch();
-  // The audit service is a child of this process now. Leaving it running would strand a
-  // python process holding the database, which is exactly the failure the pipe was meant
-  // to remove.
-  try{auditPipe?.stop();}catch{/* already gone */}
-  try{sessionExportEndpoint?.stop().catch(()=>{});}catch{/* already gone */}
-  const proxy=targetProxy;targetProxy=null;targetProxyConfigured=false;
-  void proxy?.close().catch(()=>{});
+
+  for (let i = 0; i < 30; i++) {
+    if (exitedCode !== null) {
+      throw new Error(`RLHF backend exited (${exitedCode}): ${stderrTail.trim() || 'no stderr'}`);
+    }
+    try {
+      const res = await fetch(healthUrl, { signal: AbortSignal.timeout(800) });
+      if (res.ok) return true;
+    } catch {}
+    await new Promise(r => setTimeout(r, 400));
+  }
+  throw new Error(`RLHF backend (:8870) failed to start${stderrTail ? `: ${stderrTail.trim()}` : ''}`);
+}
+
+async function openRlhfStudioWindow() {
+  await ensureRlhfBackendRunning();
+  if (rlhfStudioWindow && !rlhfStudioWindow.isDestroyed()) {
+    if (rlhfStudioWindow.isMinimized()) rlhfStudioWindow.restore();
+    rlhfStudioWindow.show();
+    rlhfStudioWindow.focus();
+    return { ok: true, url: rlhfStudioWindow.webContents.getURL() };
+  }
+
+  let targetUrl = 'http://127.0.0.1:8870/rlhf';
+  try {
+    const nextRes = await fetch('http://127.0.0.1:3100', { signal: AbortSignal.timeout(800) });
+    if (nextRes.ok) targetUrl = 'http://127.0.0.1:3100';
+  } catch {}
+
+  rlhfStudioWindow = new BrowserWindow({
+    width: 1420,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 680,
+    title: 'Blackbox Analyze · DPO / RLHF 训练与蒸馏工作台',
+    backgroundColor: '#050811',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  rlhfStudioWindow.on('closed', () => { rlhfStudioWindow = null; });
+  await rlhfStudioWindow.loadURL(targetUrl);
+  rlhfStudioWindow.show();
+  rlhfStudioWindow.focus();
+  return { ok: true, url: targetUrl };
+}
+
+let shuttingDown = false;
+function cleanupAllRuntimeHandles() {
+  if (rlhfServerProc && !rlhfServerProc.killed) {
+    try { rlhfServerProc.kill(); } catch {}
+    rlhfServerProc = null;
+  }
+  stopManagedSseStream();
+  stopManagedHeartbeat();
+  void flushManagedAuditQueue();
+  if (managedSession?.token && managedSession?.serverUrl) {
+    void managedAuthClient.logout({ serverUrl: managedSession.serverUrl, token: managedSession.token }).catch(() => {});
+  }
+  if (adminControlServer) {
+    void adminControlServer.stop().catch(() => {});
+    adminControlServer = null;
+  }
+  if (dshBridge) {
+    const bridge = dshBridge;
+    dshBridge = null;
+    try { void bridge.close().catch(() => {}); } catch {}
+  }
+  stopTaskEventStream();
+  stopInterruptedRecoveryWatch();
+  try { auditPipe?.stop(); } catch { /* already gone */ }
+  try { sessionExportEndpoint?.stop().catch(() => {}); } catch { /* already gone */ }
+  const proxy = targetProxy; targetProxy = null; targetProxyConfigured = false;
+  try { void proxy?.close().catch(() => {}); } catch {}
+}
+
+function shutdownAndExit(exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try { tray?.destroy(); tray = null; } catch {}
+  cleanupAllRuntimeHandles();
+  if (browserMcpBridge && !browserMcpClosing) {
+    browserMcpClosing = true;
+    const bridge = browserMcpBridge; browserMcpBridge = null;
+    try { void bridge.close().catch(() => {}); } catch {}
+  }
+  try {
+    if (view && !view.webContents.isDestroyed()) view.webContents.close();
+  } catch {}
+  try {
+    if (win && !win.isDestroyed()) win.destroy();
+  } catch {}
+  const timer = setTimeout(() => {
+    try { app.exit(exitCode); } catch { process.exit(exitCode); }
+  }, 350);
+  if (typeof timer.unref === 'function') timer.unref();
+  try { app.quit(); } catch {}
+}
+
+app.on('before-quit', event => {
+  if (browserMcpBridge && !browserMcpClosing) {
+    event.preventDefault();
+    browserMcpClosing = true;
+    const bridge = browserMcpBridge; browserMcpBridge = null;
+    cleanupAllRuntimeHandles();
+    void bridge.close().catch(() => {}).finally(() => shutdownAndExit(0));
+    return;
+  }
+  cleanupAllRuntimeHandles();
 });
 // The session-chain probe opens and closes its own windows mid-run, so the
 // ordinary "last window closed => quit" rule would end the process (exit 0) before
@@ -12406,7 +14131,12 @@ app.on('before-quit',event=>{
 // Closing the window keeps the app alive in the tray: an investigation run and the
 // kernel process should not die because the operator tidied their desktop. Quitting
 // happens from the tray menu or the app menu, never from the close button.
-app.on('window-all-closed', () => { if (sessionChainMode) return; /* stay resident */ });
+app.on('window-all-closed', () => {
+  if (sessionChainMode) return;
+  if (appEdition === 'admin' || (appEdition === 'managed' && !managedSession)) {
+    app.quit();
+  }
+});
 
 // The tray is how a resident app is reachable again after the window is closed.
 // Without it, hiding on close would strand the process with no way back.
@@ -12420,7 +14150,7 @@ function ensureTray() {
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '打开工作台', click: () => showWindow() },
       { type: 'separator' },
-      { label: '退出', click: () => { app.quit(); } },
+      { label: '退出', click: () => { shutdownAndExit(0); } },
     ]));
     tray.on('click', () => showWindow());
   } catch (error) {

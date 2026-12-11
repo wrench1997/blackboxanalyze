@@ -39,9 +39,15 @@ window.BBA_UI_CONFIG = Object.freeze({
     // safeArgs 只列不敏感的参数——授权编号、密码、收集到的输出都不进轨迹。
     bba_pentest_help: { label: '渗透能力清单', group: 'collect', kind: 'tool',
       safeArgs: [], result: 'pentest_help' },
-    bba_pentest: { label: '执行渗透动作', group: 'control', kind: 'tool',
+    bba_pentest: { label: '网络/资产渗透探测', group: 'control', kind: 'tool',
       safeArgs: ['action', 'target_url', 'host', 'ports', 'paths', 'username'],
       result: 'pentest' },
+    bba_pen_test_help: { label: '应用层探测能力清单', group: 'collect', kind: 'tool',
+      safeArgs: [], result: 'unknown' },
+    bba_pen_test: { label: '应用层漏洞载荷测试', group: 'control', kind: 'tool',
+      safeArgs: ['action', 'target_url', 'confirm_stateful'], result: 'unknown' },
+    bba_record_finding: { label: '记录漏洞证据', group: 'control', kind: 'control',
+      safeArgs: ['title', 'severity', 'endpoint', 'method'], result: 'record_finding' },
     // 下面这几个工具之前完全没登记，所以轨迹里只有「工具已返回，详细结果暂未展示」。
     // 登记之后，参数按 safeArgs 显示，结果按 result 解析。
     bba_bound_task: { label: '绑定任务', group: 'control', kind: 'tool',
@@ -64,24 +70,24 @@ window.BBA_UI_CONFIG = Object.freeze({
     // 在页面里读一个值：静态源码定不了的事，运行时一问就知道。
     bba_eval_in_page: { label: '读取页面运行时值', group: 'collect', kind: 'tool',
       safeArgs: ['expression'], result: 'eval_in_page' },
-    // 辅助研判小脑工具：快速探测策略规划、代码风险复核与项目白盒全量快扫。
-    bba_cerebellum_plan: { label: '探测策略规划 (Qwen3.8)', group: 'collect', kind: 'tool',
+    // 辅助代码复核工具：快速探测策略规划、代码风险复核与项目白盒全量快扫。
+    bba_cerebellum_plan: { label: '探测策略规划', group: 'collect', kind: 'tool',
       safeArgs: ['route', 'method', 'params'], result: 'cerebellum_plan' },
-    bba_cerebellum_review: { label: '源码风险复核 (Qwen3.8)', group: 'collect', kind: 'tool',
+    bba_cerebellum_review: { label: '源码风险复核', group: 'collect', kind: 'tool',
       safeArgs: ['focus'], result: 'cerebellum_review' },
-    bba_cerebellum_scan_workspace: { label: '项目白盒快扫 (Qwen3.8)', group: 'collect', kind: 'tool',
+    bba_cerebellum_scan_workspace: { label: '项目白盒快扫', group: 'collect', kind: 'tool',
       safeArgs: ['subdir', 'max_files', 'focus'], result: 'cerebellum_scan' },
-    bba_export_pdf_report: { label: '生成 PDF 报告 (双脑二审)', group: 'collect', kind: 'tool',
+    bba_export_pdf_report: { label: '生成 PDF 报告', group: 'collect', kind: 'tool',
       safeArgs: ['title', 'target', 'filename'], result: 'pdf_report' },
     bba_browser_open: { label: '打开侧边浏览器', group: 'control', kind: 'control',
       safeArgs: ['url'], result: 'unknown' },
-    bba_browser_inspect: { label: '查看页面元素 + 小脑初筛', group: 'collect', kind: 'tool',
+    bba_browser_inspect: { label: '查看页面元素与风险初筛', group: 'collect', kind: 'tool',
       safeArgs: [], result: 'browser_inspect' },
     bba_browser_click: { label: '点击页面按钮', group: 'control', kind: 'control',
       safeArgs: ['text', 'selector'], result: 'unknown' },
     bba_browser_fill: { label: '填写页面表单', group: 'control', kind: 'control',
       safeArgs: ['selector', 'placeholder'], result: 'unknown' },
-    bba_browser_vision: { label: '视觉排查页面 (Qwen3.8)', group: 'collect', kind: 'tool',
+    bba_browser_vision: { label: '页面截图视觉分析', group: 'collect', kind: 'tool',
       safeArgs: ['question'], result: 'browser_vision' },
     bba_logic_race_check: { label: '并发竞态/重放检测 (L10/L15)', group: 'control', kind: 'control',
       safeArgs: ['url', 'method', 'concurrency'], result: 'logic_race' },
@@ -100,19 +106,19 @@ window.BBA_UI_CONFIG = Object.freeze({
   },
   // 只用于填表单；不会自动发起连接，也不会替用户保存密钥。
   presets: [
-    { label: '公网统一网关 (A800)', role: 'brain', baseUrl: 'http://112.111.7.91:7980/deepseek/v1' },
+    { label: '默认分析服务', role: 'brain', baseUrl: 'http://112.111.7.91:7980/deepseek/v1' },
     { label: '本机默认服务', role: 'brain', baseUrl: 'http://127.0.0.1:8861/v1' },
   ],
   dualBrain: {
     brain: {
-      roleLabel: '推理大脑',
+      roleLabel: '主分析引擎',
       defaultName: 'DeepSeek-V4-Flash-0731',
       defaultUrl: 'http://112.111.7.91:7980/deepseek/v1',
     },
     cerebellum: {
-      roleLabel: '研判小脑',
-      defaultName: 'qwen38-27b',
-      defaultUrl: 'http://112.111.7.91:7980/qwen3_8/v1',
+      roleLabel: '代码复核引擎',
+      defaultName: 'RJ_Model',
+      defaultUrl: 'http://112.111.7.91:7980/RJ_Model/v1',
     },
   },
   shortcuts: {
@@ -121,9 +127,21 @@ window.BBA_UI_CONFIG = Object.freeze({
     trace: 'Ctrl+Shift+T',
   },
   starters: [
-    { title: '检查审计服务', text: '先确认本机审计服务是否可达，并告诉我它的阶段和未结任务数。' },
-    { title: '渗透能做什么', text: '列出渗透能力：有哪些动作、各自预算多少、哪些会改变目标状态、哪些端口能探测。' },
-    { title: '解释跨脚本写入', text: '读取当前任务的跨脚本写入位置，说明写入函数有没有危险键检查，并标出这是静态线索还是运行时证据。' },
-    { title: '这页有什么线索', text: '分析当前页面，列出脚本之间可关联的静态路径候选；明确哪些结论还不能下。' },
+    {
+      title: '帮我渗透 xxxxx 网站',
+      text: '帮我渗透测试 https://xxxxx ，自动侦察暴露面、端口服务、登录与业务逻辑越权、SQL 注入 / XSS / SSRF 等风险，并给出验证证据。',
+    },
+    {
+      title: '帮我分析这套框架 xxxx 有没有 CVE 漏洞',
+      text: '帮我分析这套框架 xxxx（如 WordPress 5.7.2 / Tomcat 9.0 / Spring Boot）及第三方组件是否存在已知 CVE 漏洞，给出影响范围与可验证路径。',
+    },
+    {
+      title: '帮我逆向分析这款软件',
+      text: '帮我逆向分析这款软件（或审计当前项目源码），排查硬编码凭据、危险函数、反序列化、认证绕过与业务逻辑漏洞。',
+    },
+    {
+      title: '帮我用侧边浏览器排查越权 / 竞态',
+      text: '帮我用右侧安全浏览器打开目标系统，完成登录态交互并排查 IDOR 越权与并发竞态漏洞，最后导出正式 PDF 报告。',
+    },
   ],
 });

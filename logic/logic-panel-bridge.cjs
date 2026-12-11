@@ -36,6 +36,12 @@ function safeSessionId(value) {
   return id;
 }
 
+let customTransport = null;
+
+function setTransport(fn) {
+  customTransport = typeof fn === 'function' ? fn : null;
+}
+
 /**
  * 一次 POST。返回解析后的 JSON。
  *
@@ -43,6 +49,7 @@ function safeSessionId(value) {
  * 面板显示「HTTP 400」对用户没有意义，显示「数量必须为正」才有。
  */
 async function post(path, body) {
+  if (customTransport) return await customTransport(path, body, 120000);
   const url = serviceOrigin() + path;
   let response;
   try {
@@ -155,4 +162,4 @@ async function dispatch(action, params) {
   }
 }
 
-module.exports = { dispatch, ACTIONS, serviceOrigin };
+module.exports = { dispatch, ACTIONS, serviceOrigin, setTransport };

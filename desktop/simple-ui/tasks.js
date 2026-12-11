@@ -92,6 +92,103 @@ window.addEventListener('bba-task-binding', event => {
     openBrowser();
   }
 });
+let liveFindings = [];
+
+function severityLabel(severity) {
+  switch (String(severity || '').toLowerCase()) {
+    case 'critical': return '严重';
+    case 'high': return '高危';
+    case 'medium': return '中危';
+    case 'low': return '低危';
+    default: return '提示';
+  }
+}
+
+function renderLiveFindingsPanel() {
+  if (!taskDetail) return;
+  let host = taskDetail.querySelector('#live-findings-box');
+  if (!liveFindings.length) {
+    if (host) host.remove();
+    if (!lastDetail && !taskDetail.children.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      const title = document.createElement('strong'); title.textContent = '暂无证据';
+      const description = document.createElement('p'); description.textContent = '当前对话产生证据后，可在这里查看。';
+      empty.append(title, description);
+      taskDetail.append(empty);
+    }
+    if (!lastDetail) window.BBAPanel?.setEvidenceBadge('');
+    return;
+  }
+  const empty = taskDetail.querySelector('.empty-state');
+  if (empty) empty.remove();
+  if (!host) {
+    host = document.createElement('section');
+    host.id = 'live-findings-box';
+    host.className = 'live-findings-box';
+    taskDetail.prepend(host);
+  }
+  host.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'live-findings-head';
+  const heading = document.createElement('h3');
+  heading.textContent = `已验证发现（${liveFindings.length}）`;
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'ghost-button';
+  copyBtn.textContent = '复制发现清单';
+  copyBtn.addEventListener('click', () => {
+    const md = liveFindings.map((f, i) => [
+      `${i + 1}. [${severityLabel(f.severity)}] ${f.title}`,
+      f.endpoint || f.target_url ? `   位置：${f.method ? f.method + ' ' : ''}${f.endpoint || f.target_url}` : '',
+      f.payload ? `   载荷：${f.payload}` : '',
+      f.observed_behavior ? `   实测结果：${f.observed_behavior}` : '',
+      f.negative_control ? `   对照校验：${f.negative_control}` : '',
+      f.plain_summary ? `   大白话结论：${f.plain_summary}` : '',
+    ].filter(Boolean).join('\n')).join('\n\n');
+    void copyText(md, copyBtn);
+  });
+  head.append(heading, copyBtn);
+  host.append(head);
+
+  for (const item of liveFindings) {
+    const card = document.createElement('article');
+    card.className = `live-finding-card severity-${String(item.severity || 'high').toLowerCase()}`;
+    const top = document.createElement('div');
+    top.className = 'live-finding-top';
+    const badge = document.createElement('span');
+    badge.className = `live-finding-badge severity-${String(item.severity || 'high').toLowerCase()}`;
+    badge.textContent = severityLabel(item.severity);
+    const titleEl = document.createElement('strong');
+    titleEl.textContent = item.title || '已验证漏洞';
+    top.append(badge, titleEl);
+    card.append(top);
+    if (item.plain_summary) {
+      const p = document.createElement('p');
+      p.className = 'live-finding-summary';
+      p.textContent = item.plain_summary;
+      card.append(p);
+    }
+    const grid = document.createElement('div');
+    grid.className = 'detail-grid';
+    if (item.endpoint || item.target_url) field(grid, '触发位置', `${item.method ? item.method + ' ' : ''}${item.endpoint || item.target_url}`, { mono: true, wide: true });
+    if (item.payload) field(grid, '复现载荷', item.payload, { mono: true, wide: true });
+    if (item.observed_behavior) field(grid, '实测表现', item.observed_behavior, { wide: true });
+    if (item.negative_control || item.expected_behavior) field(grid, '对照/预期', item.negative_control || item.expected_behavior, { wide: true });
+    card.append(grid);
+    host.append(card);
+  }
+  window.BBAPanel?.setEvidenceBadge(String(liveFindings.length));
+}
+
+window.addEventListener('bba-finding', event => {
+  const f = event.detail;
+  if (!f || typeof f !== 'object' || !f.title) return;
+  const dup = liveFindings.some(x => x.title === f.title && x.endpoint === f.endpoint && x.payload === f.payload);
+  if (!dup) liveFindings.push(f);
+  renderLiveFindingsPanel();
+});
+
 window.addEventListener('bba-independent-context', event => {
   const id = event.detail?.id;
   activeConversation = id ? { kind: 'independent', id } : null;
@@ -100,6 +197,7 @@ window.addEventListener('bba-independent-context', event => {
 window.addEventListener('bba-conversation-panel-reset', () => {
   taskGeneration++;
   lastDetail = null;
+  liveFindings = [];
   taskDetail.replaceChildren();
   const empty = document.createElement('div');
   empty.className = 'empty-state';
@@ -107,6 +205,7 @@ window.addEventListener('bba-conversation-panel-reset', () => {
   const description = document.createElement('p'); description.textContent = '当前对话产生证据后，可在这里查看。';
   empty.append(title, description);
   taskDetail.append(empty);
+  window.BBAPanel?.setEvidenceBadge('');
 });
 window.addEventListener('bba-task-service-exited', () => {
   listGeneration++; taskStatus.textContent = '任务服务已退出'; taskList.textContent = '';
@@ -278,17 +377,312 @@ function taskMeta(task) {
 // command palette: the palette is a search over commands, this is a fixed list of actions on
 // one item, and merging them would make both worse.
 let openMenu = null;
+let openMenuAnchor = null;
 
 function closeTaskMenu() {
   if (!openMenu) return;
   openMenu.remove();
   openMenu = null;
+  if (openMenuAnchor) {
+    openMenuAnchor.setAttribute('aria-expanded', 'false');
+    openMenuAnchor.classList.remove('menu-open');
+    openMenuAnchor = null;
+  }
   document.removeEventListener('pointerdown', onMenuOutside, true);
   document.removeEventListener('keydown', onMenuKey, true);
 }
 
-function onMenuOutside(event) { if (openMenu && !openMenu.contains(event.target)) closeTaskMenu(); }
+function onMenuOutside(event) {
+  if (openMenu && !openMenu.contains(event.target) && (!openMenuAnchor || !openMenuAnchor.contains(event.target))) {
+    closeTaskMenu();
+  }
+}
 function onMenuKey(event) { if (event.key === 'Escape') { event.preventDefault(); closeTaskMenu(); } }
+
+function positionFloatingMenu(menu, anchorEl) {
+  document.body.append(menu);
+  const box = anchorEl.getBoundingClientRect();
+  const size = menu.getBoundingClientRect();
+  // Keep it on screen: below the button when there is room, above when there is not.
+  const top = box.bottom + 6 + size.height > window.innerHeight
+    ? Math.max(8, box.top - size.height - 6)
+    : box.bottom + 6;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.style.left = `${Math.round(Math.min(box.left, window.innerWidth - size.width - 12))}px`;
+  openMenu = menu;
+  openMenuAnchor = anchorEl;
+  anchorEl.setAttribute('aria-expanded', 'true');
+  anchorEl.classList.add('menu-open');
+  document.addEventListener('pointerdown', onMenuOutside, true);
+  document.addEventListener('keydown', onMenuKey, true);
+}
+
+function openWorkspaceMenu(anchorEl, workspace) {
+  closeTaskMenu();
+  const menu = document.createElement('div');
+  menu.className = 'task-menu workspace-menu';
+  menu.setAttribute('role', 'menu');
+
+  const item = (iconSvg, label, run, options = {}) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'task-menu-item' + (options.danger ? ' danger' : '');
+    button.setAttribute('role', 'menuitem');
+    const ico = document.createElement('span');
+    ico.className = 'menu-ico';
+    ico.setAttribute('aria-hidden', 'true');
+    ico.innerHTML = iconSvg;
+    const name = document.createElement('span');
+    name.className = 'menu-label';
+    name.textContent = label;
+    button.append(ico, name);
+    button.addEventListener('click', () => { closeTaskMenu(); run(); });
+    menu.append(button);
+  };
+
+  item(
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2.5" width="8" height="9.5" rx="1.4"/><path d="M10.5 12v1.2a1.3 1.3 0 0 1-1.3 1.3H3.8a1.3 1.3 0 0 1-1.3-1.3V6a1.3 1.3 0 0 1 1.3-1.3H5.5"/></svg>',
+    '复制项目名称',
+    () => { copyText(workspace.name || '', null); }
+  );
+  item(
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.75 3.75l1.05 1.05M11.2 11.2l1.05 1.05M12.25 3.75l-1.05 1.05M4.8 11.2 3.75 12.25"/></svg>',
+    '项目设置',
+    () => { openWorkspaceSettingsDialog(workspace); }
+  );
+  item(
+    '<svg viewBox="0 0 16 16" fill="none"><path d="M2 4.2c0-.66.54-1.2 1.2-1.2h3.1l1.2 1.3h5.3c.66 0 1.2.54 1.2 1.2v6.3c0 .66-.54 1.2-1.2 1.2H3.2c-.66 0-1.2-.54-1.2-1.2V4.2Z" fill="#facc15" stroke="#eab308" stroke-width="0.9"/><path d="M2.2 6h11.6v1.8H2.2z" fill="#38bdf8"/></svg>',
+    '在文件管理器中显示',
+    () => { void showWorkspaceInExplorer(workspace); }
+  );
+  item(
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6.2 4.5V3.1a.6.6 0 0 1 .6-.6h2.4a.6.6 0 0 1 .6.6v1.4M5 4.5l.6 8.2a1 1 0 0 0 1 .9h2.8a1 1 0 0 0 1-.9l.6-8.2M6.8 7v4.2M9.2 7v4.2"/></svg>',
+    '删除项目',
+    () => { void deleteWorkspace(workspace); },
+    { danger: true }
+  );
+
+  positionFloatingMenu(menu, anchorEl);
+}
+
+async function showWorkspaceInExplorer(workspace) {
+  if (!workspace?.path) return;
+  try {
+    await window.__TAURI__.core.invoke('dsh_request', {
+      method: 'open-file-location', params: { path: workspace.path },
+    });
+  } catch (error) {
+    taskStatus.hidden = false;
+    taskStatus.textContent = `无法打开目录：${String(error?.message || error).slice(0, 120)}`;
+  }
+}
+
+async function deleteWorkspace(workspace) {
+  const title = workspace?.name || '工作区';
+  if (!window.confirm(`从侧栏删除项目「${title}」？\n\n这只会移除项目分组与绑定配置，不会删除磁盘上的本地文件夹；关联会话将归入「未分组」。`)) return;
+  try {
+    await window.__TAURI__.core.invoke('dsh_request', {
+      method: 'workspace-delete', params: { id: workspace.id },
+    });
+    collapsedWorkspaces.delete(workspace.id);
+    saveSidebarState();
+    window.dispatchEvent(new CustomEvent('bba-workspace-deleted', { detail: { id: workspace.id } }));
+    await loadTasks(taskOffset);
+  } catch (error) {
+    window.alert('删除项目失败：' + String(error?.message || error).slice(0, 160));
+  }
+}
+
+function openWorkspaceSettingsDialog(workspace) {
+  if (!workspace?.id) return;
+  document.getElementById('ws-settings-overlay')?.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'ws-settings-overlay';
+  overlay.className = 'pp-overlay';
+
+  const card = document.createElement('div');
+  card.className = 'pp-dialog ws-settings-dialog';
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'true');
+  card.setAttribute('aria-label', '项目设置');
+
+  const head = document.createElement('div');
+  head.className = 'pp-dialog-head';
+  const hTitle = document.createElement('strong');
+  hTitle.textContent = '项目设置';
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'pp-x';
+  closeBtn.setAttribute('aria-label', '关闭');
+  closeBtn.innerHTML = '<svg class="pp-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+  head.append(hTitle, closeBtn);
+
+  const body = document.createElement('div');
+  body.className = 'ws-settings-body';
+
+  const nameLabel = document.createElement('label');
+  nameLabel.className = 'ws-settings-label';
+  nameLabel.textContent = '项目名称';
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.className = 'ws-settings-input';
+  nameInput.maxLength = 80;
+  nameInput.value = workspace.name || '';
+  nameLabel.append(nameInput);
+
+  const pathWrap = document.createElement('div');
+  pathWrap.className = 'ws-settings-field';
+  const pathTitle = document.createElement('div');
+  pathTitle.className = 'ws-settings-label-text';
+  pathTitle.textContent = workspace.exists === false ? '项目路径（目录不存在）' : '项目路径';
+  const pathRow = document.createElement('div');
+  pathRow.className = 'ws-settings-path-row';
+  const pathVal = document.createElement('code');
+  pathVal.className = 'ws-settings-path';
+  pathVal.textContent = workspace.path || '';
+  pathVal.title = workspace.path || '';
+  const openDirBtn = document.createElement('button');
+  openDirBtn.type = 'button';
+  openDirBtn.className = 'pp-skip ws-settings-inline-btn';
+  openDirBtn.textContent = '打开目录';
+  openDirBtn.disabled = workspace.exists === false;
+  openDirBtn.addEventListener('click', () => { void showWorkspaceInExplorer(workspace); });
+  pathRow.append(pathVal, openDirBtn);
+  pathWrap.append(pathTitle, pathRow);
+
+  const targets = Array.isArray(workspace.targets) ? [...workspace.targets] : [];
+  const targetsWrap = document.createElement('div');
+  targetsWrap.className = 'ws-settings-field';
+  const targetsTitle = document.createElement('div');
+  targetsTitle.className = 'ws-settings-label-text';
+  targetsTitle.textContent = '已绑定目标地址';
+  const targetsList = document.createElement('div');
+  targetsList.className = 'ws-settings-targets';
+  const renderTargets = () => {
+    targetsList.replaceChildren();
+    if (!targets.length) {
+      const empty = document.createElement('div');
+      empty.className = 'ws-settings-empty';
+      empty.textContent = '暂无绑定目标';
+      targetsList.append(empty);
+      return;
+    }
+    targets.forEach((origin, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'ws-settings-target-chip';
+      const txt = document.createElement('span');
+      txt.textContent = origin;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', `移除目标 ${origin}`);
+      rm.textContent = '×';
+      rm.addEventListener('click', () => { targets.splice(idx, 1); renderTargets(); });
+      chip.append(txt, rm);
+      targetsList.append(chip);
+    });
+  };
+  renderTargets();
+
+  const targetAddRow = document.createElement('div');
+  targetAddRow.className = 'ws-settings-target-add';
+  const targetInput = document.createElement('input');
+  targetInput.type = 'url';
+  targetInput.className = 'ws-settings-input';
+  targetInput.placeholder = '例如 http://127.0.0.1:8080';
+  const targetAddBtn = document.createElement('button');
+  targetAddBtn.type = 'button';
+  targetAddBtn.className = 'pp-skip ws-settings-inline-btn';
+  targetAddBtn.textContent = '添加';
+  targetAddRow.append(targetInput, targetAddBtn);
+  targetsWrap.append(targetsTitle, targetsList, targetAddRow);
+
+  const errEl = document.createElement('div');
+  errEl.className = 'ws-settings-error';
+  errEl.hidden = true;
+
+  const tryAddTarget = () => {
+    const raw = targetInput.value.trim();
+    if (!raw) return true;
+    let parsed;
+    try { parsed = new URL(raw); } catch {
+      errEl.hidden = false; errEl.textContent = '目标地址无效，请输入完整 URL（如 http://127.0.0.1:8080）';
+      return false;
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      errEl.hidden = false; errEl.textContent = '目标地址仅支持 HTTP 或 HTTPS';
+      return false;
+    }
+    errEl.hidden = true;
+    if (!targets.includes(parsed.origin)) targets.push(parsed.origin);
+    targetInput.value = '';
+    renderTargets();
+    return true;
+  };
+  targetAddBtn.addEventListener('click', tryAddTarget);
+  targetInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); tryAddTarget(); }
+  });
+
+  body.append(nameLabel, pathWrap, targetsWrap, errEl);
+
+  const foot = document.createElement('div');
+  foot.className = 'pp-foot ws-settings-foot';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'pp-skip';
+  cancelBtn.textContent = '取消';
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'pp-skip primary';
+  saveBtn.textContent = '保存';
+  foot.append(cancelBtn, saveBtn);
+
+  card.append(head, body, foot);
+  overlay.append(card);
+  document.body.append(overlay);
+
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = event => {
+    if (event.key === 'Escape') { event.stopPropagation(); close(); }
+  };
+  document.addEventListener('keydown', onKey, true);
+  closeBtn.addEventListener('click', close);
+  cancelBtn.addEventListener('click', close);
+  overlay.addEventListener('mousedown', event => { if (event.target === overlay) close(); });
+
+  saveBtn.addEventListener('click', async () => {
+    const nextName = nameInput.value.trim().slice(0, 80);
+    if (!nextName) {
+      errEl.hidden = false; errEl.textContent = '项目名称不能为空';
+      nameInput.focus();
+      return;
+    }
+    if (!tryAddTarget()) return;
+    errEl.hidden = true;
+    saveBtn.disabled = true;
+    try {
+      const res = await window.__TAURI__.core.invoke('dsh_request', {
+        method: 'workspace-update',
+        params: { id: workspace.id, name: nextName, targets },
+      });
+      const updated = res?.workspace || { ...workspace, name: nextName, targets };
+      window.dispatchEvent(new CustomEvent('bba-workspace-updated', { detail: { workspace: updated } }));
+      close();
+      await loadTasks(taskOffset);
+    } catch (error) {
+      errEl.hidden = false;
+      errEl.textContent = `保存失败：${String(error?.message || error).slice(0, 120)}`;
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+  nameInput.focus();
+  nameInput.select();
+}
 
 function openTaskMenu(anchorEl, task) {
   closeTaskMenu();
@@ -315,6 +709,53 @@ function openTaskMenu(anchorEl, task) {
   });
   item('重命名', '给这个会话起个名字', () => renameTask(task, anchorEl));
   item(archived.has(task.id) ? '恢复会话' : '归档会话', archived.has(task.id) ? '移回列表' : '从列表里收起，不删除', () => archiveTask(task));
+  const isConversation = task.__kind === 'independent';
+  item('复制完整对话（供 AI 分析）', '复制含工具轨迹的 Markdown 到剪贴板', async () => {
+    try {
+      const res = await window.__TAURI__.core.invoke('dsh_request', {
+        method: 'conversation-export',
+        params: {
+          id: task.id,
+          kind: isConversation ? 'independent' : 'task',
+          title: taskTitle(task),
+          mode: 'copy',
+        },
+      });
+      if (!res?.ok) throw new Error(res?.error || 'export_failed');
+      taskStatus.hidden = false;
+      taskStatus.textContent = res.file_path
+        ? `已复制完整对话，并同步到 ${res.file_path}`
+        : '已复制完整对话（Markdown）到剪贴板';
+    } catch (error) {
+      window.alert('导出失败：' + String(error?.message || error).slice(0, 200));
+    }
+  });
+  item('导出对话文件 (.md)', '另存为明文 Markdown / JSON', async () => {
+    try {
+      const res = await window.__TAURI__.core.invoke('dsh_request', {
+        method: 'conversation-export',
+        params: {
+          id: task.id,
+          kind: isConversation ? 'independent' : 'task',
+          title: taskTitle(task),
+          mode: 'save',
+        },
+      });
+      if (res?.ok && res.file_path) {
+        taskStatus.hidden = false;
+        taskStatus.textContent = `已导出到 ${res.file_path}`;
+      }
+    } catch (error) {
+      window.alert('导出失败：' + String(error?.message || error).slice(0, 200));
+    }
+  });
+  item('打开可读对话目录', '打开 readable-transcripts 文件夹', async () => {
+    try {
+      await window.__TAURI__.core.invoke('dsh_request', { method: 'readable-transcripts-open', params: {} });
+    } catch (error) {
+      window.alert('打开目录失败：' + String(error?.message || error).slice(0, 200));
+    }
+  });
   item('复制对话 ID', task.id, () => copyText(task.id, null));
 
   // Permanent delete. Archive only hides the row; this removes the encrypted file, and the
@@ -324,24 +765,12 @@ function openTaskMenu(anchorEl, task) {
   // in the audit service) and an independent conversation (a file under conversations-v1).
   // They are deleted through different calls, so the branch is on the row's kind, not on
   // whether some field happens to be present.
-  const isConversation = task.__kind === 'independent';
   item('永久删除', isConversation ? '从磁盘删除，无法恢复' : '删除任务与浏览器分区', () => {
     if (isConversation) void deleteConversation(task);
     else void deleteTask(task);
   }, { danger: true });
 
-  document.body.append(menu);
-  const box = anchorEl.getBoundingClientRect();
-  const size = menu.getBoundingClientRect();
-  // Keep it on screen: below the button when there is room, above when there is not.
-  const top = box.bottom + 6 + size.height > window.innerHeight
-    ? Math.max(8, box.top - size.height - 6)
-    : box.bottom + 6;
-  menu.style.top = `${Math.round(top)}px`;
-  menu.style.left = `${Math.round(Math.min(box.left, window.innerWidth - size.width - 12))}px`;
-  openMenu = menu;
-  document.addEventListener('pointerdown', onMenuOutside, true);
-  document.addEventListener('keydown', onMenuKey, true);
+  positionFloatingMenu(menu, anchorEl);
 }
 
 function renameTask(task, anchorEl) {
@@ -487,7 +916,24 @@ async function loadTasks(offset = 0) {
         window.dispatchEvent(new CustomEvent('bba-new-session', { detail: { workspace: owner || null } }));
       });
       add.hidden = showArchived;
-      head.append(toggle, count, add);
+      if (owner) {
+        const more = document.createElement('button');
+        more.type = 'button'; more.className = 'workspace-more';
+        more.setAttribute('aria-label', `${workspace} 项目操作`);
+        more.setAttribute('aria-haspopup', 'menu');
+        more.setAttribute('aria-expanded', 'false');
+        more.title = '项目操作';
+        more.innerHTML = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.15" fill="currentColor" stroke="none"/><circle cx="8" cy="12.5" r="1.15" fill="currentColor" stroke="none"/></svg>';
+        more.addEventListener('click', event => {
+          event.stopPropagation();
+          if (openMenu && openMenuAnchor === more) { closeTaskMenu(); return; }
+          openWorkspaceMenu(more, owner);
+        });
+        more.hidden = showArchived;
+        head.append(toggle, count, more, add);
+      } else {
+        head.append(toggle, count, add);
+      }
       taskList.append(head, list);
       const empty = document.createElement('div'); empty.className = 'workspace-empty';
       empty.textContent = '暂无会话'; list.append(empty);
@@ -1031,7 +1477,8 @@ async function loadIndependentConversations() {
       more.innerHTML = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.1" fill="currentColor" stroke="none"/></svg>';
       more.addEventListener('click', event => { event.stopPropagation(); openTaskMenu(more, { ...item, __kind: 'independent' }); });
       row.append(button, more);
-      const group = [...document.querySelectorAll('.workspace-items')].find(list => list.dataset.workspaceId === (item.workspace_id || '__ungrouped__'));
+      const group = [...document.querySelectorAll('.workspace-items')].find(list => list.dataset.workspaceId === (item.workspace_id || '__ungrouped__'))
+        || [...document.querySelectorAll('.workspace-items')].find(list => list.dataset.workspaceId === '__ungrouped__');
       if (group) {
         group.querySelector('.workspace-empty')?.remove();
         if (pinned.has(item.id)) group.prepend(row); else group.append(row);

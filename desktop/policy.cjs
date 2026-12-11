@@ -37,6 +37,74 @@ function inScope(value, origin) {
   } catch { return false; }
 }
 
+const SECOND_LEVEL_PUBLIC_SUFFIXES = new Set([
+  'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn',
+  'co.uk', 'org.uk', 'ac.uk', 'com.hk', 'com.tw', 'co.jp', 'com.au', 'com.sg',
+]);
+
+const LOGIN_PROVIDER_HOSTS = new Set([
+  // WeChat (Personal, Official Account, Open Platform, Work WeChat, avatars/CDN)
+  'weixin.qq.com', 'wx.qq.com', 'wx2.qq.com', 'wx8.qq.com',
+  'rescdn.qqmail.com', 'thirdwx.qlogo.cn', 'wx.qlogo.cn', 'mmbiz.qpic.cn',
+  // QQ
+  'graph.qq.com', 'connect.qq.com', 'ptlogin2.qq.com', 'res.qq.com',
+  'qzonestyle.gtimg.cn', 'imgcache.qq.com',
+  // Weibo / Sina
+  'api.weibo.com', 'passport.weibo.com', 'open.weibo.cn', 'login.sina.com.cn',
+  // DingTalk / Feishu / Alipay / Alibaba / Taobao / Aliyun
+  'dingtalk.com',
+  'feishu.cn', 'feishucdn.com', 'larksuite.com',
+  'alipay.com', 'alipayobjects.com', 'alicdn.com', 'aliapp.org',
+  'login.taobao.com', 'qrlogin.taobao.com', 'account.aliyun.com', 'signin.aliyun.com',
+  // Douyin / Baidu / JD / Bilibili / Xiaomi / Huawei
+  'open.douyin.com', 'sso.douyin.com', 'passport.snssdk.com',
+  'passport.baidu.com', 'wappass.baidu.com',
+  'passport.jd.com', 'qr.m.jd.com',
+  'passport.bilibili.com',
+  'account.xiaomi.com', 'id1.cloud.huawei.com', 'oauth-login.cloud.huawei.com',
+  // Global OAuth / SSO
+  'accounts.google.com', 'github.com', 'login.microsoftonline.com', 'appleid.apple.com',
+  // Login captcha providers
+  'geetest.com', 'geetest.cn', 'captcha.qq.com', 'captcha.qcloud.com', 'captcha.gtimg.com',
+  'cstaticdun.126.net', 'c.dun.163.com', 'acstatic-dun.126.net',
+  'challenges.cloudflare.com', 'hcaptcha.com', 'recaptcha.net',
+]);
+
+function registrableDomain(hostname) {
+  const clean = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!clean) return '';
+  if (clean.includes(':') || /^\d+(?:\.\d+){3}$/.test(clean)) return clean;
+  const parts = clean.split('.').filter(Boolean);
+  if (parts.length <= 2) return parts.join('.');
+  const lastTwo = parts.slice(-2).join('.');
+  if (parts.length >= 3 && SECOND_LEVEL_PUBLIC_SUFFIXES.has(lastTwo)) {
+    return parts.slice(-3).join('.');
+  }
+  return lastTwo;
+}
+
+function isLoginProviderURL(value) {
+  try {
+    const u = new URL(String(value || ''));
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol) || !u.hostname || u.username || u.password) {
+      return false;
+    }
+    const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+    for (const allowed of LOGIN_PROVIDER_HOSTS) {
+      if (host === allowed || host.endsWith('.' + allowed)) return true;
+    }
+    return false;
+  } catch { return false; }
+}
+
+function isLoopbackOrigin(origin) {
+  try {
+    const u = new URL(String(origin || ''));
+    const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host.endsWith('.localhost') || host === '::1';
+  } catch { return false; }
+}
+
 /**
  * Is `value` a subresource of the same site as `origin`?
  *
@@ -46,8 +114,8 @@ function inScope(value, origin) {
  * and the operator saw a page that looked broken for reasons the tool never explained.
  *
  * This widens the *subresource* rule only, and only to the same registrable site:
- *   - same scheme;
- *   - the host is equal to, or a subdomain of, the scope host, or vice versa;
+ *   - compatible scheme (same scheme, or http->https upgrade);
+ *   - the host shares the registrable domain of the scope host;
  *   - and the request is a read (GET/HEAD), never a write.
  *
  * It does not widen what the task may *do*: the navigation and command routes still go
@@ -58,20 +126,126 @@ function sameSiteSubresource(value, origin, method) {
     const verb = String(method || 'GET').toUpperCase();
     if (verb !== 'GET' && verb !== 'HEAD') return false;
     const target = httpTargetURL(value), expected = httpTargetURL(origin);
-    if (target.protocol !== expected.protocol) return false;
+    const schemeAllowed = target.protocol === expected.protocol ||
+      (expected.protocol === 'http:' && target.protocol === 'https:');
+    if (!schemeAllowed) return false;
     const a = target.hostname.toLowerCase(), b = expected.hostname.toLowerCase();
     if (a === b) return true;
-    // Compare the registrable name: `www.kongfz.com` and `res2.kongfz.com` both reduce to
-    // `kongfz.com`, so the script host is admitted. The earlier version also required one
-    // host to be a suffix of the other, which rejected exactly this case -- the scope host
-    // carries a `www.` label that the script host does not.
-    //
-    // This is a last-two-labels heuristic, not the public suffix list. It is deliberately
-    // narrow: it only ever admits a host that shares the scope's own registrable name, and
-    // the caller has already restricted this to GET/HEAD.
-    const registrable = (host) => host.split('.').slice(-2).join('.');
-    return registrable(a) === registrable(b);
+    return registrableDomain(a) === registrableDomain(b);
   } catch { return false; }
 }
 
-module.exports = { targetURL, httpTargetURL, targetURLForScope, inScope, sameSiteSubresource };
+function sameSiteInteractiveRequest(value, origin) {
+  try {
+    const target = new URL(String(value || ''));
+    const expected = httpTargetURL(origin);
+    if (!target.hostname || target.username || target.password) return false;
+    const allowedProtocols = expected.protocol === 'https:'
+      ? ['https:', 'wss:']
+      : ['http:', 'https:', 'ws:', 'wss:'];
+    if (!allowedProtocols.includes(target.protocol)) return false;
+    const a = registrableDomain(target.hostname);
+    const b = registrableDomain(expected.hostname);
+    return Boolean(a && b && a === b);
+  } catch { return false; }
+}
+
+function shouldAllowBrowserRequest({
+  url,
+  method = 'GET',
+  scope = '',
+  paused = false,
+  proxyMode = false,
+  hasActiveCommand = false,
+  commandRouteAllowed = true,
+  allowExternalTargets = ALLOW_EXTERNAL_TARGETS,
+} = {}) {
+  if (paused) return { allowed: false, reason: 'paused' };
+  if (hasActiveCommand) {
+    const allowed = Boolean(inScope(url, scope) && commandRouteAllowed);
+    return { allowed, reason: allowed ? 'active_command' : 'command_route_blocked' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(String(url || ''));
+  } catch {
+    return { allowed: false, reason: 'unsupported_scheme' };
+  }
+  if (parsed.protocol === 'data:') {
+    return { allowed: true, reason: 'client_local_resource' };
+  }
+  if (parsed.protocol === 'blob:') {
+    try {
+      const inner = new URL(parsed.href.slice(5));
+      if (['http:', 'https:'].includes(inner.protocol) && inner.hostname && !inner.username && !inner.password) {
+        return { allowed: true, reason: 'client_local_resource' };
+      }
+    } catch { /* invalid blob origin */ }
+    return { allowed: false, reason: 'unsupported_scheme' };
+  }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol) || !parsed.hostname ||
+      parsed.username || parsed.password) {
+    return { allowed: false, reason: 'unsupported_scheme' };
+  }
+  if (inScope(parsed.href, scope)) return { allowed: true, reason: 'in_scope' };
+  if (isLoginProviderURL(parsed.href)) return { allowed: true, reason: 'login_provider' };
+  if (sameSiteInteractiveRequest(parsed.href, scope)) return { allowed: true, reason: 'same_site' };
+  if (!proxyMode && allowExternalTargets && scope && !isLoopbackOrigin(scope)) {
+    return { allowed: true, reason: 'interactive_external_direct' };
+  }
+  return { allowed: false, reason: 'out_of_scope' };
+}
+
+function shouldAllowPopupURL({
+  url,
+  scope = '',
+  paused = false,
+  proxyMode = false,
+  hasActiveCommand = false,
+  allowExternalTargets = ALLOW_EXTERNAL_TARGETS,
+} = {}) {
+  if (paused || hasActiveCommand) return false;
+  const raw = String(url ?? '').trim();
+  if (raw === '' || raw === 'about:blank') return true;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname ||
+      parsed.username || parsed.password) {
+    return false;
+  }
+  return Boolean(
+    inScope(parsed.href, scope) ||
+    isLoginProviderURL(parsed.href) ||
+    sameSiteInteractiveRequest(parsed.href, scope) ||
+    (!proxyMode && allowExternalTargets && scope && !isLoopbackOrigin(scope))
+  );
+}
+
+function sanitizeBrowserUserAgent(ua) {
+  return String(ua || '')
+    .replace(/\s+Electron\/\S+/gi, '')
+    .replace(/\s+blackbox-analyze-desktop\/\S+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+module.exports = {
+  ALLOW_EXTERNAL_TARGETS,
+  LOGIN_PROVIDER_HOSTS,
+  targetURL,
+  httpTargetURL,
+  targetURLForScope,
+  inScope,
+  registrableDomain,
+  isLoginProviderURL,
+  isLoopbackOrigin,
+  sameSiteSubresource,
+  sameSiteInteractiveRequest,
+  shouldAllowBrowserRequest,
+  shouldAllowPopupURL,
+  sanitizeBrowserUserAgent,
+};

@@ -216,7 +216,135 @@ const { createHash } = require('node:crypto');
 // when `DSH_WEB_FETCH_PROVIDER=bba-http-fetch` so `web_fetch` works cleanly behind proxies and on
 // servers emitting whitespace before HTTP header names (e.g. `istio-envoy`). No tool removed, no
 // default provider ambiguity in isolated tests.
-const REVIEWED_BINDING_SHA256 = '7213ed32dd36b3ac188784250743973309dd16bf5bb496bc4db74f4fbf8d68ea';
+// Updated 2026-11-26 (third time):
+//   * `bba_read_page_text` and `bba_fetch_source` no longer collapse non-2xx HTTP responses
+//     (401/403/404/405/500) into `state: 'unreachable'` or drop response bodies; they return
+//     `state: 'http_error'` with `status`, `ok`, and body excerpt/matches while keeping network/TLS
+//     transport errors as `unreachable`.
+//   * `bba_pentest` exposes `allow_private_network` (boolean) and clear proxy/pin refusal hints,
+//     and clarifies network/recon vs `bba_pen_test` application-layer payloads.
+//   * Added `bba_record_finding` (and best-effort `record-finding` calls from verified
+//     `bba_logic_race_check` / `bba_logic_idor_check` hits) so confirmed PoCs populate the
+//     desktop Evidence tab and task ledger without manual transcript copying.
+// Updated 2026-11-27: updated `bba_logic_race_check` and `bba_logic_idor_check` tool &
+//   `url` parameter descriptions to stop describing them as loopback-only when their runtime
+//   already permits any authorized HTTP(S) target (unless `BBA_REQUIRE_LOOPBACK_PROBES=1`).
+//   No tool added or removed, no parameter name/type changed, no runtime gate weakened.
+// Updated 2026-11-30: added `bba_pentest_toolkit` and `bba_pentest_toolkit_run`.
+//   What changed: the packaged app now ships an offline toolkit (nmap 7.92, sqlmap 1.10.11,
+//   hydra 9.1, hashcat 6.2.6, john 1.9.0-jumbo-1, embedded CPython 3.12.7, four SecLists
+//   wordlists) under resources/pentest-toolkit, and these two tools reach it.
+//   `bba_pentest_toolkit` is read-only: it lists what is staged and whether each entry point
+//   actually runs. `bba_pentest_toolkit_run` spawns one binary through `pentest/toolkit.cjs`.
+//   Why it is not folded into `bba_pentest`: that tool is this project's own shallow probe
+//   (TCP connect, banner read, path enumeration). A report that says "nmap says OpenSSH 8.9p1"
+//   and one that says "port 22 answered" are different claims, and merging them makes the
+//   model write the wrong one.
+//   Gate: unchanged and not weakened. nmap and hydra build a network scope and go through
+//   `authorizeAction` (`network.probe` / `service.login`); sqlmap builds a web scope and needs
+//   `raw.inject` with the target path in `stateful_routes`; hashcat and john take a local file
+//   and carry a null grant. `parseNetworkTarget` was tightened in the same change: it now
+//   rejects hosts containing shell metacharacters (`10.0.0.5;id`, `$(whoami)`) instead of
+//   accepting any string without a colon. That is a narrowing, not a widening.
+//   No existing tool, parameter name, or parameter type changed.
+// Updated 2026-11-30 (second time): added `bba_vuln_intel`, `bba_vuln_confirm`,
+//   `bba_logic_compare`, `bba_logic_plan`.
+//   What changed: the app now ships a local vulnerability intelligence database
+//   (pentest/intel/vuln-intel.sqlite, built from seed-vulns.json + seed-templates.json:
+//   50 components, 40 CVEs, 43 harmless-verification templates, 34 default-credential pairs)
+//   and two engines that use it.
+//   `bba_vuln_intel` is read-only: describe / fingerprint / plan. It answers "what do I know
+//   about this component and version" without touching a target.
+//   `bba_vuln_confirm` touches a target: fingerprint -> CVE match -> template run -> a
+//   three-state verdict (confirmed / not_found / inconclusive). It goes through the same web
+//   scope as every other target action (`raw.inject` with the target path in
+//   `stateful_routes`), and templates marked stateful need `allow_stateful: true` on top.
+//   `bba_logic_compare` and `bba_logic_plan` are pure analysis over responses the caller
+//   already captured: IDOR/BOLA identity comparison, id-enumeration distribution, numeric
+//   tamper effect, race analysis, state-machine skip. They open no connections.
+//   Why these are not folded into existing tools: `bba_pentest` is this project's shallow
+//   probe, `bba_pen_test` sends application-layer payloads, `bba_logic_idor_check` and
+//   `bba_logic_race_check` drive the lab. None of them has a CVE database, and none of them
+//   compares responses across identities. Merging would make the model unable to say which
+//   claim it is making.
+//   Gate: unchanged and not weakened. The only new target-facing path is `intel_confirm`, which
+//   calls `authorizeAction(scope, 'raw.inject', target_url, { statefulRoutes })` exactly like
+//   `bba_pen_test` does. A template's path is resolved by the caller's scoped HTTP client, never
+//   from a URL in the request.
+//   No existing tool, parameter name, or parameter type changed.
+// Updated 2026-11-30 (third time): expanded the wordlist and default-credential data the model
+//   can reach, and made the tool descriptions state what is available.
+//   What changed:
+//   * `pentest/intel/seed-vulns.json` gained 8 service components (ssh, ftp, telnet, vnc, rdp,
+//     smb, db2, oracle) so the per-service credential tables have somewhere to land.
+//   * `tools/pentest-toolkit/fetch-wordlists.ps1` stages 23 SecLists files (1648 万条, 152.8 MB):
+//     rockyou 14.3M, Pwdb top 1M / 100k / 10k / 1k, probable-v2, darkweb2017, 1M usernames, and
+//     14 per-service default-credential tables.
+//   * `pentest/intel/import-default-creds.cjs` imports those tables into `default_creds`:
+//     34 curated seed pairs + 1581 imported = 1615 rows across 38 components.
+//   * `pentest/toolkit.cjs` gained `listWordlists` and `recommendWordlist`, so a caller can ask
+//     "which list for an online SSH test" and get `defaults-ssh.txt` (136 pairs) rather than a
+//     14M password list that would lock the account.
+//   * `bba_vuln_intel` gained a `wordlist` action and its description now states the live counts
+//     (58 components, 40 CVEs, 43 templates, 1615 credential pairs, 23 wordlists).
+//   Why the descriptions changed: a tool the model cannot see the value of is a tool it does not
+//   call. The counts are in the description so the model knows a 14M-password list exists before
+//   it decides to hand-write five guesses.
+//   Gate: unchanged. `wordlist_plan` and `wordlist_list` read local files only and open no
+//   connection; `intel_confirm` still goes through `authorizeAction(scope, 'raw.inject', ...)`.
+//   No existing tool, parameter name, or parameter type changed.
+// Updated 2026-11-30 (fourth time):
+//   * Fixed `bba_export_pdf_report` parameter `report_data` schema by adding explicit
+//     `additionalProperties: true` (previously omitted, causing DSH strict schema validation to
+//     reject `parameters.report_data` and deactivate all 36 tools in the plugin).
+//   * Added `/agent/cancel` to `dshCommandService` calling `agent.cancel({ kind: 'user' })`
+//     (matching `@deepseek-ai/dsh-agent`'s own user-stop primitive) so clicking Stop aborts
+//     in-flight model generation and tool loops rather than leaving them running in the background.
+//   * No existing tool, parameter name, or gate weakened.
+// Updated 2026-12-01: upgraded `bba_vuln_intel` to support full NVD + CISA KEV offline search
+//   (`search`) and online public advisory lookup (`online_search`).
+//   What changed:
+//   * `bba_vuln_intel` action enum gained `search` (dispatches `intel_search` over 400k+ offline
+//     NVD CVEs + CISA KEV + FTS5 + WordPress plugin/theme slug ranges) and `online_search`
+//     (dispatches `intel_online` to WPVulnerability API / NVD API 2.0 / OSV.dev).
+//   * Added read-only query parameters (`product`, `query`, `cve_id`, `ecosystem`, `kev_only`,
+//     `min_severity`, `limit`), all scalar types complying with strict JsonSchema validation.
+//   * Gate: unchanged and not weakened. `intel_search` is local SQLite read-only; `intel_online`
+//     queries public advisory APIs only and never contacts the pentest target itself.
+//   * No existing tool removed, no target-touching gate widened.
+// Updated 2026-12-01 (second time): clarified `bba_browser_open` / `bba_browser_inspect`
+//   descriptions (supports direct execution in unbound conversations without pre-bound tasks,
+//   form inspection) and updated `bba_vuln_confirm` count (48 templates including WordPress
+//   XML-RPC / REST users / wp-login / readme / debug.log exposure checks). No new tools,
+//   parameters, or widened permissions.
+// Updated 2026-12-01 (third time): upgraded `bba_cerebellum_scan_workspace` and
+//   `bba_cerebellum_review` to cover code-level CVE sinks (`CVE_SINK_RE`: SQLi, CMDi/RCE,
+//   unrestricted file upload, path traversal, deserialization, SSTI/SSRF/XXE, WordPress
+//   unauth AJAX hooks) alongside business-logic keywords, added sink-centered excerpt
+//   windowing (`extractSinkCenteredExcerpt`) and manifest/WP header component detection
+//   (`detectWorkspaceComponents`), and expanded `PG588_REVIEW_SYSTEM_PROMPT` vuln_class enum.
+//   No gate weakened, no filesystem scope widened beyond workspace root.
+// Updated 2026-12-03: routed white-box code auditing tools (`bba_cerebellum_review` and
+//   `bba_cerebellum_scan_workspace`) to default to the `pg588` LoRA with per-model
+//   endpoint fallback (`cachedFallbackModels`), while keeping `bba_browser_vision` on
+//   base `qwen38-27b`. No gate weakened, no filesystem scope widened beyond workspace root.
+// Updated 2026-12-08: added `bba_cve_probe` connecting via `pentestCall` (`probe_status`,
+//   `probe_fingerprint`, `probe_cve_verify`, `probe_sca_scan`, `probe_update_feeds`) to an
+//   external unbundled Docker probe sidecar (`probe-stack/`, httpx + nuclei + trivy).
+//   `probe_fingerprint` (`recon.probe`) and `probe_cve_verify` (`raw.inject`) both pass through
+//   `pentest/scope-gate.cjs`; no probe binaries or templates are bundled into Electron.
+// Updated 2026-12-08 (second time): renamed default auxiliary model endpoint & name from
+//   `/qwen3_8/v1` / `qwen38-27b` / `Qwen3.8` to `/RJ_Model/v1` / `RJ_Model` (still routing
+//   code-audit tools to `pg588` LoRA with fallback to `RJ_Model`). No new tools or widened permissions.
+// Updated 2026-12-08 (third time): unified cerebellum audit model routing to `RJ_Model`
+//   (`BBA_CEREBELLUM_AUDIT_MODEL` still overrides), upgraded `httpGet` (gzip/deflate/br + bounded
+//   same-origin redirects stripping cross-origin Cookie/Authorization), added JS intelligence
+//   extraction + `.js.map` SourceMap probing + inline script/dynamic chunk collection in
+//   `bba_fetch_source` / `bba_analyze_page`, fixed `subdir` AST path key matching and minified
+//   single-line JS sink-centered windowing, expanded `resolveCrossFileHelpers`, `CVE_SINK_RE`,
+//   `detectWorkspaceComponents`, global auth middleware context, multi-finding normalization,
+//   and bounded concurrency (<=3) in `bba_cerebellum_scan_workspace`. No permission gate weakened.
+const REVIEWED_BINDING_SHA256 = '3f0c85b3120377ed2025881ad916322ea6ce17b3efda0af1107e644563ca2b8e';
 
 function inspectBindingPlugin(profileDir, resolve = require.resolve) {
   if (typeof profileDir !== 'string' || !path.isAbsolute(profileDir)) return { state: 'invalid_profile' };

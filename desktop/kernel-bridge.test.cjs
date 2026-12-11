@@ -119,8 +119,10 @@ test('the allowlist is exactly the actions the window implements', () => {
   // modules and the logic lab through these two names instead of over HTTP, so they have
   // to be here.
   assert.deepEqual([...ACTIONS].sort(),
-    ['audit-call', 'drive-page-probe', 'drive-xss-probe', 'eval-in-page',
-     'logic-request', 'pentest-request', 'task-current']);
+    ['audit-call', 'browser-click', 'browser-fill', 'browser-inspect',
+     'browser-open', 'browser-screenshot', 'drive-page-probe', 'drive-xss-probe',
+     'eval-in-page', 'export-pdf-report', 'logic-request', 'pen-test-request',
+     'pentest-request', 'record-finding', 'task-current']);
 });
 
 test('a source-analysis body larger than the old 64 KB control ceiling is forwarded', async () => {

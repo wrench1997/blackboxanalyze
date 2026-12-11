@@ -26,11 +26,13 @@ const crypto = require('node:crypto');
 // never wired". `drive-xss-probe` was exactly that -- the handler was added, the list was not.
 const ACTIONS = new Set([
   'drive-page-probe', 'drive-xss-probe', 'task-current', 'audit-call',
-  // The two panel bridges. Both handlers existed in main.cjs and neither name was listed
+  // The panel bridges. Both handlers existed in main.cjs and neither name was listed
   // here, so every call answered `unknown_action` -- the exact failure the comment above
   // describes, repeated twice. The plugin reaches the pentest modules and the logic lab
   // through these names now that they no longer go over HTTP.
-  'pentest-request', 'logic-request',
+  'pentest-request', 'pen-test-request', 'logic-request',
+  // Record verified findings/evidence directly to the desktop Evidence tab & task ledger.
+  'record-finding',
   // Read-only evaluation in the task page. The handler existed in main.cjs and this name
   // was not listed, so `bba_eval_in_page` answered `unknown_action` -- the same failure the
   // comment above describes, a third time. It is what let the model read

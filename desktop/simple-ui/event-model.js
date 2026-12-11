@@ -179,6 +179,10 @@
         if (value.state === 'out_of_scope') return '读取被拒：只能读任务授权的那一个站点。';
         if (value.state === 'unreachable')
           return `读取失败：${clip(String(value.reason || '网络不可达'), 120)}`;
+        if (value.state === 'http_error') {
+          const n = Number(value.char_count || 0);
+          return `目标返回 HTTP ${Number(value.status || 0)}（已读到 ${n} 字符响应内容）。`;
+        }
         if (value.state === 'read') {
           const n = Number(value.char_count || 0);
           const h = Array.isArray(value.headings) ? value.headings.length : 0;
@@ -191,50 +195,57 @@
           return '读取被拒：只能读任务授权的那一个站点。';
         if (value.state === 'unreachable')
           return `读取失败：${clip(String(value.reason || '网络不可达'), 120)}`;
-        if (value.state === 'fetched') {
+        if (value.state === 'fetched' || value.state === 'http_error') {
           const kb = (Number(value.bytes || 0) / 1024).toFixed(1);
           const cut = value.truncated ? '（已截断）' : '';
           const via = value.provenance === 'captured_external_script' ? '（采集记录里的外部脚本）' : '';
           const cr = object(value.cerebellum_review);
-          const tail = cr ? ` · ⚡ Qwen3.8：${clip(String(cr.plain_summary || cr.vuln_class || '已初筛'), 90)}` : '';
+          const tail = cr ? ` · ⚡ RJ_Model：${clip(String(cr.plain_summary || cr.vuln_class || '已初筛'), 90)}` : '';
+          const prefix = value.state === 'http_error' ? `HTTP ${Number(value.status || 0)} · ` : '';
           if (Number(value.match_count) > 0) {
-            return `读到 ${kb} KB${via}；搜索 ${clip(String(value.pattern), 40)} 命中 ${value.match_count} 处${tail}`;
+            return `${prefix}读到 ${kb} KB${via}；搜索 ${clip(String(value.pattern), 40)} 命中 ${value.match_count} 处${tail}`;
           }
-          return `读到 ${kb} KB${cut}${via}${value.content_type ? '，' + clip(String(value.content_type), 40) : ''}${tail}`;
+          return `${prefix}读到 ${kb} KB${cut}${via}${value.content_type ? '，' + clip(String(value.content_type), 40) : ''}${tail}`;
         }
         return '读取工具已返回，结果不完整。';
       }
+      case 'record_finding': {
+        if (value.state === 'recorded' || value.state === 'recorded_local') {
+          return `已写入「证据」面板${value.persisted_to_ledger ? '与台账' : ''}。`;
+        }
+        return '未能记录证据，请核对必填字段。';
+      }
       case 'cerebellum_plan': {
-        if (value.state === 'unavailable') return 'Qwen3.8 小脑暂不可达，已降级由主大脑继续。';
+        if (value.state === 'unavailable') return '策略辅助服务暂不可达，已由主分析引擎继续。';
         const st = object(value.strategy);
         const text = st ? [st.risk_type, st.safe_probe].filter(Boolean).join(' → ') : '';
-        return text ? `⚡ Qwen3.8 策略：${clip(text, 120)}` : '⚡ Qwen3.8 已生成探测策略。';
+        return text ? `⚡ 探测策略：${clip(text, 120)}` : '⚡ 已生成探测策略。';
       }
       case 'cerebellum_review': {
-        if (value.state === 'unavailable') return 'Qwen3.8 小脑暂不可达，未完成复核。';
+        if (value.state === 'unavailable') return '代码复核服务暂不可达，未完成复核。';
         const rv = object(value.review);
-        if (!rv) return '⚡ Qwen3.8 已完成代码复核。';
-        const badge = rv.vulnerable ? `命中 ${rv.vuln_class || '风险'}（${rv.risk_level || 'medium'}）` : '未见明显逻辑漏洞';
-        return `⚡ Qwen3.8 复核：${badge}${rv.plain_summary ? ' — ' + clip(String(rv.plain_summary), 100) : ''}`;
+        if (!rv) return '⚡ 已完成源码风险复核。';
+        const badge = rv.vulnerable ? `命中 ${rv.vuln_class || '风险'}（${rv.risk_level || 'medium'}）` : '未见明显漏洞';
+        return `⚡ 源码复核：${badge}${rv.plain_summary ? ' — ' + clip(String(rv.plain_summary), 100) : ''}`;
       }
       case 'cerebellum_scan': {
-        if (value.state === 'cerebellum_unavailable') return 'Qwen3.8 小脑暂不可达，未能完成项目快扫。';
-        if (value.state === 'no_candidates') return `已扫描 ${Number(value.scanned_files || 0)} 个文件，未发现典型业务逻辑高危热点。`;
+        if (value.state === 'cerebellum_unavailable') return '代码复核服务暂不可达，未能完成项目快扫。';
+        if (value.state === 'no_candidates') return `已扫描 ${Number(value.scanned_files || 0)} 个文件，未发现典型高危热点。`;
         const hit = Number(value.vulnerable_count || 0);
         const triaged = Number(value.triaged_files || 0);
         const walked = Number(value.scanned_files || 0);
-        return `⚡ Qwen3.8 并发快扫 ${walked} 文件（深审 ${triaged} 个），标出 ${hit} 处逻辑漏洞候选。`;
+        return `⚡ 并发白盒快扫 ${walked} 文件（深审 ${triaged} 个），标出 ${hit} 处风险候选。`;
       }
       case 'browser_inspect': {
         const btns = Array.isArray(value.buttons) ? value.buttons.length : 0;
         const inputs = Array.isArray(value.inputs) ? value.inputs.length : 0;
         const tr = object(value.cerebellum_triage);
-        const tail = tr ? ` · ⚡ Qwen3.8 初筛：${clip(String(tr.plain_summary || (Array.isArray(tr.suspected_classes) ? tr.suspected_classes.join('/') : '已分析')), 100)}` : '';
+        const tail = tr ? ` · ⚡ 风险初筛：${clip(String(tr.plain_summary || (Array.isArray(tr.suspected_classes) ? tr.suspected_classes.join('/') : '已分析')), 100)}` : '';
         return `识别到 ${btns} 个按钮、${inputs} 个输入框${tail}`;
       }
       case 'browser_vision': {
-        if (value.state === 'vision_unavailable' || value.state === 'screenshot_failed') return '视觉排查未完成（截图或小脑暂不可用）。';
-        return `⚡ Qwen3.8 视觉排查：${clip(String(value.visual_analysis || '已完成截图分析'), 120)}`;
+        if (value.state === 'vision_unavailable' || value.state === 'screenshot_failed') return '页面视觉分析未完成（截图或视觉服务暂不可用）。';
+        return `⚡ 视觉分析：${clip(String(value.visual_analysis || '已完成截图分析'), 120)}`;
       }
       case 'logic_race': {
         if (value.state === 'refused') return '并发检测被拒：仅允许针对本机/靶场回环地址执行。';
@@ -245,29 +256,29 @@
           : `并发受控（${ok}/${total} 次成功）`;
         const cv = object(value.cerebellum_verdict);
         if (!cv) return base;
-        const diff = cv.disagreement ? ' ⚠️ 双脑分歧，建议补证' : '';
-        return `${base} · ⚡ Qwen3.8 二审：${clip(String(cv.plain_summary || (cv.confirmed ? '确认存在风险' : '倾向无风险')), 90)}${diff}`;
+        const diff = cv.disagreement ? ' ⚠️ 结论存在分歧，建议补证' : '';
+        return `${base} · ⚡ 复核：${clip(String(cv.plain_summary || (cv.confirmed ? '确认存在风险' : '倾向无风险')), 90)}${diff}`;
       }
       case 'logic_idor': {
         if (value.state === 'refused') return '越权检测被拒：仅允许针对本机/靶场回环地址执行。';
         const base = value.state === 'idor_suspected' ? '疑似命中跨账号越权（L11）' : '跨账号访问已隔离';
         const cv = object(value.cerebellum_verdict);
         if (!cv) return base;
-        const diff = cv.disagreement ? ' ⚠️ 双脑分歧，建议补证' : '';
-        return `${base} · ⚡ Qwen3.8 二审：${clip(String(cv.plain_summary || (cv.confirmed ? '确认越权' : '倾向隔离')), 90)}${diff}`;
+        const diff = cv.disagreement ? ' ⚠️ 结论存在分歧，建议补证' : '';
+        return `${base} · ⚡ 复核：${clip(String(cv.plain_summary || (cv.confirmed ? '确认越权' : '倾向隔离')), 90)}${diff}`;
       }
       case 'pdf_report': {
         const name = clip(String(value.filename || '安全调查报告.pdf'), 60);
         const so = object(value.cerebellum_second_opinion);
-        const tail = so ? ` · ⚡ 已附 Qwen3.8 双脑二审（${clip(String(so.verdict || 'confirmed'), 24)}）` : '';
+        const tail = so ? ` · ⚡ 已附复核意见（${clip(String(so.verdict || 'confirmed'), 24)}）` : '';
         return `已生成 ${name}${tail}`;
       }
       case 'web_fetch': {
         // 抓取失败最常见的原因是 DNS 解析到本机代理的 fake-IP 段（198.18.x.x），
-        // 被「只允许公网地址」的规则拒掉。这条要说清楚，否则用户以为是网站挂了。
+        // 被「禁止访问内网/保留地址」的规则拒掉。
         const status = Number(value.status || 0);
         if (value.state === 'blocked' || value.reason === 'non_public_address')
-          return '抓取被拒：该域名解析到非公网地址（常见于本机代理的 fake-IP 段）。';
+          return '抓取被拒：该域名解析到内网或代理虚拟地址（常见于本机代理的 fake-IP 段）。';
         if (status >= 200 && status < 300)
           return `已抓取 ${Number(value.bytes || 0)} 字节${value.content_type ? '（' + clip(String(value.content_type), 40) + '）' : ''}。`;
         if (status) return `抓取返回 HTTP ${status}。`;

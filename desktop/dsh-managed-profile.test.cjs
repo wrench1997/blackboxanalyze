@@ -24,3 +24,19 @@ test('managed profile keeps source configuration and uses reviewed plugin', () =
   assert.equal(fs.readFileSync(path.join(staged.directory, 'node_modules', 'other-tool', 'index.js'), 'utf8'), 'other fixture');
   assert.throws(() => stageManagedProfile(root, '../base', path.resolve(__dirname)), /managed_profile_invalid/);
 });
+
+test('managed profile self-bootstraps on a clean machine with no pre-existing ~/.dsh/profiles/bba-audit', () => {
+  const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bba-clean-pc-')), '.dsh', 'profiles');
+  const pluginSource = path.resolve(__dirname, '..', 'dsh-plugin-bba');
+  const approvalPluginSource = path.resolve(__dirname, '..', 'dsh-plugin-approval-bridge');
+  const staged = stageManagedProfile(root, 'bba-audit', pluginSource, { approvalPluginSource });
+  assert.equal(staged.profile, 'bba-managed-bba-audit');
+  assert.equal(inspectBindingPlugin(staged.directory).state, 'reviewed');
+  assert.equal(fs.existsSync(path.join(staged.directory, 'package.json')), true);
+  assert.equal(fs.existsSync(path.join(staged.directory, 'cordis.yml')), true);
+  assert.equal(fs.existsSync(path.join(staged.directory, 'cordis.patch.yml')), true);
+  assert.equal(fs.existsSync(path.join(staged.directory, 'node_modules', 'dsh-plugin-approval-bridge', 'index.js')), true);
+  // Second call reuses the staged directory cleanly
+  const staged2 = stageManagedProfile(root, 'bba-audit', pluginSource, { approvalPluginSource });
+  assert.equal(staged2.directory, staged.directory);
+});

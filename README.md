@@ -174,5 +174,22 @@ tests/test_agent_workflow.py (10/10 Passed)
 
 ---
 
+## 📖 读取与导出 AI 对话记录（供外部分析 / 复盘）
+
+桌面端会在不改动原有加密存储的前提下，自动把每段独立对话与任务对话同步为明文 Markdown / JSON，放在用户数据目录下的 `readable-transcripts/`（Windows 默认 `%APPDATA%\Blackbox Analyze\readable-transcripts\`），其中包含：
+- `LATEST.md`：最近一次完整对话与工具执行轨迹；
+- `index.json`：全部会话索引（含轮次、工具调用数、失败步数与路径）；
+- `conversations/<id>.md|json`、`tasks/<id>.md|json`：单条完整记录。
+
+也可直接在本项目根目录用 CLI 读取或导出，方便其他 AI 直接分析：
+```bash
+npm --prefix desktop run conversations -- --list
+npm --prefix desktop run conversations -- --latest
+npm --prefix desktop run conversations -- --out ./exported-transcripts
+```
+在桌面端 UI 中也可使用侧边栏「⋮ → 复制完整对话 / 导出对话文件」、右侧轨迹栏「导出对话 / 打开目录」按钮或输入 `/transcript`。
+
+---
+
 ## 📄 许可证与声明
 本项目仅供网络安全防御研究、代码质量分析、教学靶场演练及学术探索使用。

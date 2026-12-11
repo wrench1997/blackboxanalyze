@@ -55,8 +55,11 @@ class AuditPipeClient {
         // `-m app.audit_stdio` makes the module `__main__`, and on Windows a multiprocessing
         // spawn then re-executes `__main__` -- which started a second server on the same
         // stdin. Importing the module and calling main() keeps it out of `__main__`, so
-        // nothing re-runs it.
-        'import sys; from app.audit_stdio import main; sys.exit(main())'], {
+        // nothing re-runs it. Also prepend cwd/PYTHONPATH explicitly so Windows embeddable
+        // Python (whose `._pth` ignores env PYTHONPATH) still finds `app`.
+        'import os, sys; '
+        + '[sys.path.insert(0, p) for p in reversed([os.getcwd()] + [x for x in os.environ.get("PYTHONPATH", "").split(os.pathsep) if x]) if p and p not in sys.path]; '
+        + 'from app.audit_stdio import main; sys.exit(main())'], {
         cwd: this.cwd,
         env: { ...process.env, ...this.env, PYTHONUNBUFFERED: '1' },
         stdio: ['pipe', 'pipe', 'pipe'],

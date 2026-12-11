@@ -13,6 +13,7 @@
  */
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const DSH_RELATIVE = ['DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'];
@@ -175,17 +176,34 @@ function createDshBridge(options = {}) {
     });
   }
 
+  function resolveDirectNodeLaunch(cliPath, profileArgs) {
+    const binDir = path.dirname(cliPath);
+    const rootDir = path.dirname(binDir);
+    const nodeExe = path.join(rootDir, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node');
+    const launchMjs = path.join(rootDir, 'launch.mjs');
+    try {
+      if (fs.statSync(nodeExe).isFile() && fs.statSync(launchMjs).isFile()) {
+        return { command: nodeExe, args: [launchMjs, ...profileArgs] };
+      }
+    } catch { /* fall back to wrapper script */ }
+    return null;
+  }
+
   async function start() {
     const cli = resolveDsh(options.dshCli);
     if (!cli) throw new Error('dsh_cli_unavailable');
-    const argv = ['/c', cli, '--profile', profile];
+    const profileArgs = ['--profile', profile];
     if (options.patch) {
       if (!fs.existsSync(options.patch)) throw new Error('dsh_patch_missing');
-      argv.push('--patch', options.patch);
+      profileArgs.push('--patch', options.patch);
     }
-    child = spawn('cmd.exe', argv, {
+    const direct = resolveDirectNodeLaunch(cli, profileArgs);
+    const spawnCmd = direct ? direct.command : 'cmd.exe';
+    const spawnArgs = direct ? direct.args : ['/c', cli, ...profileArgs];
+    const compileCache = process.env.NODE_COMPILE_CACHE || path.join(os.tmpdir(), 'bba-dsh-compile-cache');
+    child = spawn(spawnCmd, spawnArgs, {
       cwd,
-      env: { ...process.env, ...(options.env || {}) },
+      env: { NODE_COMPILE_CACHE: compileCache, ...process.env, ...(options.env || {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });

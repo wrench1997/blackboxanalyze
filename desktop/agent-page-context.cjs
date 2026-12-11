@@ -1,7 +1,8 @@
 'use strict';
 
-const MAX_MESSAGES = 16;
-const MAX_TOTAL_CHARS = 32000;
+// Mirrors the server-authoritative budget in app/deepseek_task_chat.py.
+const MAX_MESSAGES = 512;
+const MAX_TOTAL_CHARS = 4000000;
 const MAX_LABEL_CHARS = 96;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 

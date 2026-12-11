@@ -49,9 +49,25 @@ test('typing stays available while sending waits for connection and history', ()
   assert.match(body, /syncComposerSendHint\(\);/, 'status() delegates send gating to syncComposerSendHint()');
   const helperStart = chat.indexOf('function syncComposerSendHint(');
   assert.ok(helperStart > 0, 'syncComposerSendHint() must exist');
-  const helperBody = chat.slice(helperStart, helperStart + 800);
+  const helperBody = chat.slice(helperStart, helperStart + 1200);
   assert.match(helperBody, /send\.disabled = historyLoading \|\| taskBindingPending \|\| conversationSwitchPending \|\| Boolean\(workspacePending\);/,
     'sending stays gated while task binding or history is loading, while remaining enabled for mid-turn steer/followup during busy');
+  assert.match(helperBody, /const showStop = busy && !hasDraft;/,
+    'only one of Send or Stop is shown at a time in the composer');
+  assert.match(helperBody, /if \(stopTurn\) stopTurn\.hidden = !showStop;[\s\S]*send\.hidden = showStop;/,
+    'Stop and Send share a single slot controlled by busy + draft');
+});
+
+test('all plugin kernelCall actions have matching handlers in main.cjs kernelBridge', () => {
+  const pluginSrc = fs.readFileSync(path.join(__dirname, '..', 'dsh-plugin-bba', 'index.js'), 'utf8');
+  const start = main.indexOf('kernelBridge=createKernelBridge({ handlers:{');
+  const end = main.indexOf('const bridgeAddress=await kernelBridge.start()');
+  assert.ok(start > 0 && end > start, 'kernelBridge handlers block must exist in main.cjs');
+  const block = main.slice(start, end);
+  const handlerKeys = new Set([...block.matchAll(/^\s*['"]([a-z0-9_-]+)['"]\s*:/gm)].map(m => m[1]));
+  const calledActions = [...new Set([...pluginSrc.matchAll(/kernelCall\(\s*['"]([a-z0-9_-]+)['"]/g)].map(m => m[1]))];
+  const missing = calledActions.filter(k => !handlerKeys.has(k));
+  assert.deepEqual(missing, [], `every plugin kernelCall action must exist in kernelBridge handlers, missing: ${missing.join(', ')}`);
 });
 
 test('general settings expose steer vs followup mid-run mode defaulting to steer', () => {
