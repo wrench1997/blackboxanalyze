@@ -1,0 +1,57 @@
+name: blackboxanalyze-probe
+
+services:
+  probe-worker:
+    build:
+      context: ./probe-stack
+      dockerfile: Dockerfile.probe
+    image: bba-probe-worker:local
+    container_name: bba-probe-worker
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:${BBA_PROBE_PORT:-8910}:8910"
+    environment:
+      BBA_PROBE_PORT: "8910"
+      BBA_PROBE_TOKEN: "${BBA_PROBE_TOKEN:-}"
+      BBA_REWRITE_LOOPBACK_HOST: "${BBA_REWRITE_LOOPBACK_HOST:-host.docker.internal}"
+      BBA_OOB_SERVER: "${BBA_OOB_SERVER:-}"
+      NUCLEI_TEMPLATES_DIR: "/data/nuclei-templates"
+      TRIVY_CACHE_DIR: "/data/trivy-cache"
+      BBA_PROBE_TMP_DIR: "/data/tmp"
+      HTTP_PROXY: "${HTTP_PROXY:-}"
+      HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,host.docker.internal}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - bba_probe_templates:/data/nuclei-templates
+      - bba_probe_trivy:/data/trivy-cache
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    cpus: "2.0"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8910/api/probe/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  oob-server:
+    profiles:
+      - oob
+    image: projectdiscovery/interactsh-server:latest
+    container_name: bba-probe-oob
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${BBA_OOB_HTTP_PORT:-8911}:80"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  bba_probe_templates:
+  bba_probe_trivy:

@@ -1,0 +1,37 @@
+services:
+  control:
+    build:
+      context: .
+      dockerfile: Dockerfile.control
+    image: blackboxanalyze-control:0.1.15
+    container_name: bba-managed-control
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # 绑定宿主机 0.0.0.0:8900，可直接在公网 / 局域网访问与给管理版客户端连接
+      - "0.0.0.0:${BBA_CONTROL_PORT:-8900}:8900"
+    environment:
+      BBA_CONTROL_HOST: "0.0.0.0"
+      BBA_CONTROL_PORT: "8900"
+      BBA_CONTROL_DATA_DIR: "/data"
+      # 强烈建议在公网部署时修改默认管理员密码（不设置则首次初始化为 Admin@123456）
+      BBA_ADMIN_PASSWORD: "${BBA_ADMIN_PASSWORD:-}"
+      # 若通过公网 IP 或反向代理域名访问，可填写对外地址，例如 http://1.2.3.4:8900 或 https://ctrl.example.com
+      BBA_PUBLIC_URL: "${BBA_PUBLIC_URL:-}"
+      # 若前置 Nginx/Caddy/FRP 等反向代理并需要记录真实来源 IP，设为 1
+      BBA_TRUST_PROXY: "${BBA_TRUST_PROXY:-0}"
+      # 可选：限制允许跨域访问控制端 API 的 Origin 白名单（逗号分隔，例如 https://ctrl.example.com）；留空默认 *
+      BBA_CORS_ORIGINS: "${BBA_CORS_ORIGINS:-}"
+    volumes:
+      - bba_control_data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8900/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  bba_control_data:
+    name: bba_control_data
